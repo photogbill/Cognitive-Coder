@@ -96,7 +96,11 @@ JOURNAL_EVENTS = ("session_start", "session_end", "plan", "skeleton",
                   # thinking delimiter (§2c wall 2); the operator's retry
                   # of one file (§3); a skill proposed from a module that
                   # built and passed (§8 H3)
-                  "note", "reasoning", "bleed", "retry", "skill_proposed")
+                  "note", "reasoning", "bleed", "retry", "skill_proposed",
+                  # 2026-11-29 (docs/NEXT_PLAN_20261129.md §2-§3): the
+                  # lines only the failing tests reach, measured
+                  # (faultloc.py); the failing test cut down (shrink.py)
+                  "faultloc", "shrink")
 
 
 # --------------------------------------------------------------------------

@@ -70,6 +70,7 @@ from . import (
     adjudicate,
     autoimport,
     enrich,
+    faultloc,
     guard,
     keep,
     langs,
@@ -87,6 +88,7 @@ from . import diagnostics as dx
 from . import fim as fim_mod
 from . import reasoning as reasoning_mod
 from . import repetition as _repetition
+from . import shrink as shrink_mod
 from . import suspects as suspects_mod
 from .context import CHARS_PER_TOKEN, Piece, build_context, reasoning_tax
 from .errors import Cancelled
@@ -275,6 +277,28 @@ class LoopConfig:
     #: Files longer than this are not resampled: a decode of the file
     #: costs more than the repair it would replace.
     resample_max_lines: int = 150
+    #: MEASURED FAULT LOCATION (faultloc.py, 2026-11-29). Before a Python
+    #: repair, the tests are run once, each on its own, under a line
+    #: tracer: the lines only the FAILING tests reach are shown to the
+    #: repair, and the best of them decides the definition a narrowed
+    #: edit, a FIM hole or a canvas works on — not the traceback's last
+    #: frame, which is often the caller that noticed. Off (the Loop's
+    #: default, like `resample`): the error's own lines decide, as before.
+    #: The session turns it on for a real model port.
+    fault_locate: bool = False
+    fault_locate_timeout_s: float = faultloc.DEFAULT_TIMEOUT_S
+    #: Measurements per task at most — one more is taken only when the
+    #: file has changed since the last (a measurement of old code steers
+    #: the repair to lines that are no longer there).
+    fault_locate_max: int = 3
+    #: SHRINK THE FAILURE (shrink.py, 2026-11-29). A repair against a test
+    #: file longer than `shrink_min_lines` is shown the failing test cut
+    #: down by delta debugging, when that is smaller, instead of the whole
+    #: file. Off (the default, like `fault_locate`): the whole test file.
+    shrink: bool = False
+    shrink_min_lines: int = 30
+    shrink_budget_s: float = shrink_mod.DEFAULT_BUDGET_S
+    shrink_max_runs: int = shrink_mod.DEFAULT_MAX_RUNS
 
 
 @dataclass(frozen=True)
@@ -462,6 +486,12 @@ class Loop:
     fim_why: str = ""
     #: {path: the attempt whose code came from a FIM fill}.
     _via_fim: dict = field(default_factory=dict, repr=False)
+    #: {path: faultloc.Measured} — the measurement this task's repairs use,
+    #: with {path: (the file's hash when measured, how many taken)}.
+    _measured: dict = field(default_factory=dict, repr=False)
+    _measured_at: dict = field(default_factory=dict, repr=False)
+    #: {path: shrink.Shrunk} — the shrunk test this task's repairs see.
+    _shrunk: dict = field(default_factory=dict, repr=False)
     #: {path: the definitions attempt 1's extra samples disagreed on,
     #: most-disagreed first} — shown to the repair (resample).
     _disagreement: dict = field(default_factory=dict, repr=False)
@@ -713,7 +743,8 @@ class Loop:
                  seed: Sequence[Diagnostic] = (),
                  planned: Sequence[str] = (),
                  caller: str = "", accept: Task | None = None,
-                 baseline: str | None = None) -> TaskOutcome:
+                 baseline: str | None = None,
+                 measured: Any = None) -> TaskOutcome:
         """Generate, verify and repair one file until it works or it stops.
 
         Every phase boundary checks the cancel token (M21). A cancelled task
@@ -742,8 +773,19 @@ class Loop:
         repair: once this file's own check passes, ``accept``'s check runs
         too, and the repair is accepted only if that failure is gone from
         this file. If it is not, its diagnostics drive the next attempt.
+
+        ``measured`` is a `faultloc.Measured` the caller already took on the
+        project as it stands (Debug & Repair measures once per round), so
+        the first repair attempt does not run the tests a second time.
         """
         self._planned = tuple(p for p in planned if p and p != task.path)
+        self._measured.pop(task.path, None)
+        self._measured_at.pop(task.path, None)
+        self._shrunk.pop(task.path, None)
+        if measured is not None:
+            self._measured[task.path] = measured
+            self._measured_at[task.path] = (
+                _text_hash(self._read(task.path)), 0)
         self._doubt_tried.pop(task.path, None)
         self._holes_tried.pop(task.path, None)
         self._via_canvas.pop(task.path, None)
@@ -878,11 +920,21 @@ class Loop:
                 # test is the error.
                 repair = bool(seed) or bool(
                     last is not None and (last.code_sha or last.diagnostics))
+                located = carried
+                if repair and lang == "python" \
+                        and not runner.is_test_path(task.path):
+                    # MEASURED, NOT GUESSED (faultloc.py, shrink.py): the
+                    # lines only the failing tests reach, and the failing
+                    # test cut down to what makes it fail. Both run the
+                    # tests, never the model; both say why when they step
+                    # aside.
+                    self._repair_evidence(task, against_test=bool(seed))
+                    located = self._steered(task, carried)
                 code, completion, continued, sent = self._generate(
                     task, persona, lang, request=request,
                     diagnostics=diag_text, autofixes=autofixed, attempt=n,
                     repair=repair, against_test=bool(seed),
-                    located=carried)
+                    located=located)
 
                 if completion.finish_reason == "cancelled":
                     raise Cancelled(f"generating {task.path}")
@@ -1701,6 +1753,11 @@ class Loop:
                 if where:
                     tail_extra.append(where)
                     tail_pieces.append(("WHERE THE ERRORS ARE", where))
+            measured_text = "" if fresh else self._measured_block(task)
+            if measured_text:
+                label = "WHERE ONLY THE FAILING TESTS GO — measured"
+                tail_extra.append(f"[{label}]\n{measured_text}")
+                tail_pieces.append((label, measured_text))
             disagreed = self._disagreement.get(task.path) or ()
             if not fresh and disagreed:
                 # WHERE THE SAMPLES DISAGREED (resample): the definitions
@@ -1745,6 +1802,18 @@ class Loop:
                 against_test and task.test_path
                 and _looks_like_test(task.test_path)) else ""
             caller_source = self._read(self._caller) if self._caller else ""
+            shrunk = self._shrunk.get(task.path)
+            if test_source and shrunk is not None and shrunk.smaller() \
+                    and shrunk.test_path == task.test_path.replace("\\", "/") \
+                    and shrunk.original == test_source:
+                # THE FAILING TEST, SHRUNK (shrink.py): the statements that
+                # make it fail the way it does, and nothing else — in
+                # place of the whole file, which is unchanged on disk.
+                label = shrunk.label()
+                text = f"{shrunk.text}\n{shrunk.rule()}\n\n{TEST_RULE}"
+                tail_extra.append(f"[{label}]\n{text}")
+                tail_pieces.append((label, text))
+                test_source = ""
             if test_source:
                 # The test is the specification this repair answers to. The
                 # escape hatch matters, and since 2026-10-24 it is per
@@ -2076,6 +2145,113 @@ class Loop:
                     "suspects": [{"test": s.test, "why": s.why,
                                   "what": s.what} for s in named]})
         self._log_line(f"  attempt {attempt} names as wrong: {words}")
+
+    # ------------------------------------------------------------------
+    # MEASURED FAULT LOCATION (faultloc.py) and THE SHRUNK TEST (shrink.py)
+    # ------------------------------------------------------------------
+    def _repair_evidence(self, task: Task, *, against_test: bool) -> None:
+        """Measure where the failing tests go and shrink the failing test,
+        for THIS repair attempt, when switched on. Each is taken at most
+        once per state of the file (a measurement is retaken only when the
+        file changed since it), journaled with what it decided and what it
+        cost, and said in BUILD_LOG.txt — including why it stepped aside."""
+        if self.config.fault_locate:
+            code = self._read(task.path)
+            digest = _text_hash(code)
+            at = self._measured_at.get(task.path)
+            taken = at[1] if at else 0
+            fresh = at is None or at[0] != digest
+            limit = max(1, int(self.config.fault_locate_max or 1))
+            if fresh and taken < limit and symedit.index(code) is not None:
+                prefer = [task.test_path] if task.test_path else []
+                files = None
+                if task.test_path and self.host.fs.exists(task.test_path):
+                    files = [task.test_path.replace("\\", "/")]
+                self._emit("status", f"{task.path}: measuring which lines "
+                                     f"only the failing tests reach",
+                           {"task": task.path, "phase": "faultloc"})
+                measured = faultloc.measure(
+                    self.host.fs, self.host.exec, files=files, prefer=prefer,
+                    timeout=self.config.fault_locate_timeout_s)
+                self._measured[task.path] = measured
+                self._measured_at[task.path] = (digest, taken + 1)
+                target = faultloc.target_in(measured, task.path)
+                self._log_line(f"  {task.path}: {measured.sentence()}")
+                self._journal_event(
+                    "faultloc", task=task.path, **measured.summary(),
+                    measurement=taken + 1,
+                    steers=({"definition": target.definition,
+                             "line": target.line} if target else {}))
+        if self.config.shrink and against_test and task.test_path \
+                and task.path not in self._shrunk:
+            test = task.test_path.replace("\\", "/")
+            source = self._read(test)
+            n = len(source.splitlines())
+            if source.strip() and n > max(1, int(self.config.shrink_min_lines
+                                                  or 1)):
+                self._emit("status", f"{task.path}: shrinking the failing "
+                                     f"test in {test}",
+                           {"task": task.path, "phase": "shrink"})
+                result = shrink_mod.shrink(
+                    self.host.fs, self.host.exec, test_path=test,
+                    module_path=task.path,
+                    budget_s=self.config.shrink_budget_s,
+                    max_runs=self.config.shrink_max_runs)
+                self._shrunk[task.path] = result
+                self._log_line(f"  {task.path}: {result.sentence()}")
+                for step in result.steps:
+                    self._log_line(f"      {step}")
+                self._journal_event("shrink", task=task.path,
+                                    **result.summary(),
+                                    shown=result.smaller())
+
+    def _steered(self, task: Task, carried: Sequence[Diagnostic]
+                 ) -> tuple[Diagnostic, ...]:
+        """``carried`` with the measured line of THIS file first, so the
+        narrowed edit's definition, the FIM hole and the canvas hole are
+        the one the failing tests reach — or ``carried`` unchanged when
+        there is no measurement for the file as it stands now."""
+        measured = self._measured.get(task.path)
+        at = self._measured_at.get(task.path)
+        if measured is None or at is None \
+                or at[0] != _text_hash(self._read(task.path)):
+            return tuple(carried)
+        target = faultloc.target_in(measured, task.path)
+        if target is None:
+            return tuple(carried)
+        inside = (f"in `{symedit.shown_name(target.definition)}`"
+                  if target.definition else "at module level")
+        mark = Diagnostic(
+            file=task.path, line=target.line, severity="error",
+            tool="faultloc", code="measured",
+            message=(f"measured: this line ({inside}) is run by the failing "
+                     f"tests and by few or none of the passing ones — the "
+                     f"fault is most likely here, whatever line the error "
+                     f"names"))
+        return (mark, *carried)
+
+    def _measured_block(self, task: Task) -> str:
+        """The prompt band for this repair, or "" — never for a measurement
+        of a file that has changed since."""
+        measured = self._measured.get(task.path)
+        at = self._measured_at.get(task.path)
+        if measured is None or at is None \
+                or at[0] != _text_hash(self._read(task.path)):
+            return ""
+        text = measured.block()
+        if text:
+            text += ("\nThis says where the failing tests GO, not whether "
+                     "they are right: a test that asserts the wrong thing "
+                     "is reported the same way.")
+        return text
+
+    def _journal_event(self, event: str, **fields: Any) -> None:
+        if self.journal is None:
+            return
+        try:
+            self.journal.log(event, **fields)
+        except Exception:                                # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------
     # NARROWED EDITS (symedit.py, F5)
@@ -4435,6 +4611,11 @@ def _differing_definitions(a: str, b: str) -> list[str]:
 
 def _sha(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _text_hash(text: str) -> str:
+    """A file's identity for "has it changed since it was measured"."""
+    return _sha((text or "").replace("\r\n", "\n"))
 
 
 def _comment_for(lang_id: str) -> str:

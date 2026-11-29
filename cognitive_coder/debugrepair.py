@@ -71,7 +71,7 @@ import time
 from typing import Any
 
 from . import diagnostics as diag_mod
-from . import langs, nonerror, runner
+from . import faultloc, langs, nonerror, runner
 from .errors import BudgetExceeded, Cancelled
 from .providers.base import find_json_object
 from .types import Diagnostic, Task
@@ -544,7 +544,6 @@ def _modules_under_test(session: Any, test: str) -> list[str]:
     """The project files a failing test file is testing: the module whose
     name it carries (`test_calc.py` → `calc.py`), then what it imports."""
     import ast as _ast
-    fs = session.host.fs
     every = [f for f in _listed(session) if not runner.is_test_path(f)]
     stem = test.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     bare = re.sub(r"^test_|_test$|\.test$|\.spec$", "", stem)
@@ -617,10 +616,94 @@ def _seed(diags: Sequence[Diagnostic], path: str,
     return tuple(seed)
 
 
+def _uses(session: Any, users: Sequence[str], path: str,
+          definition: str) -> str:
+    """The first of ``users`` that imports ``path`` or names
+    ``definition`` — the tie between a measured file and the error — or
+    ""."""
+    rel = path.replace("\\", "/")
+    dotted = rel[:-3].replace("/", ".") if rel.endswith(".py") else rel
+    stem = dotted.rsplit(".", 1)[-1]
+    if stem == "__init__":
+        dotted = dotted.rsplit(".", 1)[0]
+        stem = dotted.rsplit(".", 1)[-1]
+    word = definition.split(".")[-1].split("@")[0] if definition else ""
+    names = re.escape(dotted) + "|" + re.escape(stem)
+    imp = re.compile(rf"^\s*(?:from\s+(?:\.+)?(?:{names})\b"
+                     rf"|import\s+.*\b(?:{names})\b)", re.M)
+    for user in users:
+        if user == path:
+            continue
+        text = _read(session, user)
+        if not text:
+            continue
+        if imp.search(text) or (word and re.search(
+                rf"\b{re.escape(word)}\b", text)):
+            return user
+    return ""
+
+
+def _measured_file(session: Any, measured: Any, named: Sequence[str],
+                   targets: Sequence[str]) -> tuple[str, str]:
+    """(a source file the measurement ranks FIRST that the error did not
+    lead to, why) — only when a file the error names uses it, so a stale
+    failing test elsewhere in the project can never send the repair to
+    unrelated code. ("", "") otherwise, including when the best measured
+    lines are in a file already targeted (the loop then steers within it).
+    """
+    if measured is None or not getattr(measured, "ok", False) \
+            or not getattr(measured, "decisive", False):
+        return "", ""
+    top = measured.top
+    if top is None:
+        return "", ""
+    path = top.file.replace("\\", "/")
+    if path in targets or path in named or runner.is_test_path(path):
+        return "", ""
+    try:
+        if not session.host.fs.exists(path):
+            return "", ""
+    except Exception:                                    # noqa: BLE001
+        return "", ""
+    user = _uses(session, named, path, top.definition)
+    if not user:
+        return "", ""
+    return path, (f"measured: only the failing tests reach {top.where()}, "
+                  f"which {user} uses — repaired first, since the error is "
+                  f"reported where it was noticed")
+
+
+def measure_round(session: Any) -> Any:
+    """One measurement of the project's tests for a debug round, or None
+    when measured fault location is off. Logged and journaled here; the
+    loop is handed it so the first repair attempt does not run it again."""
+    loop = getattr(session, "loop", None)
+    cfg = getattr(loop, "config", None)
+    if not getattr(cfg, "fault_locate", False):
+        return None
+    _emit(session, "status", "measuring which lines only the failing tests "
+                             "reach")
+    measured = faultloc.measure(
+        session.host.fs, session.host.exec,
+        timeout=float(getattr(cfg, "fault_locate_timeout_s", 60.0) or 60.0))
+    _log(session, "line", f"  {measured.sentence()}")
+    try:
+        session.journal.log("faultloc", task="", scope="debug round",
+                            **measured.summary())
+    except Exception:                                    # noqa: BLE001
+        pass
+    return measured
+
+
 def _targets(session: Any, report: DebugReport, n: int, found: dict,
-             seen: str) -> tuple[list, str, str]:
+             seen: str, measured: Any = None) -> tuple[list, str, str]:
     """[(path, test file, its diagnostics)], how they were chosen, and —
-    when the model had to guess — why ("" otherwise)."""
+    when the model had to guess — why ("" otherwise).
+
+    With a measurement (`measure_round`) whose best lines are in a file
+    the error never reached but a file it names uses, that file goes
+    FIRST: a traceback ends in the caller that noticed, not the callee
+    that returned the wrong value."""
     fs = session.host.fs
     if n == 1 and report.files:
         named = [p.replace("\\", "/") for p in report.files]
@@ -650,7 +733,13 @@ def _targets(session: Any, report: DebugReport, n: int, found: dict,
                     out.append((path, "", diags))
                 bits.append(f"{path}:{diags[0].line}")
         if out:
-            return out[:MAX_TARGETS], "the error names " + "; ".join(bits), ""
+            how = "the error names " + "; ".join(bits)
+            path, why = _measured_file(session, measured, list(found),
+                                       [t for t, _x, _d in out])
+            if path:
+                out.insert(0, (path, "", []))
+                how = f"{why}; {how}"
+            return out[:MAX_TARGETS], how, ""
     targets, why = model_locate(session, report, seen)
     how = "the model, from the file list" + (f": {why}" if why else "")
     return [(t, "", []) for t in targets], how, (why or "a guess")
@@ -819,7 +908,12 @@ def run(session: Any, report: DebugReport) -> DebugResult:
             rnd.located = [{"file": d.file, "line": d.line,
                             "message": d.message[:200]}
                            for ds in found.values() for d in ds]
-            plan, how, guessed = _targets(session, report, n, found, seen)
+            # MEASURED FAULT LOCATION (faultloc.py), once per round: on the
+            # project as this round finds it
+            measured = measure_round(session)
+            plan, how, guessed = _targets(session, report, n, found, seen,
+                                          measured)
+            first_measured = bool(plan and how.startswith("measured:"))
             rnd.how = how
             if guessed and plan and report.confirm_targets:
                 result.state = "located"
@@ -846,13 +940,20 @@ def run(session: Any, report: DebugReport) -> DebugResult:
             _log(session, "event", f"DEBUG round {n}",
                  f"repairing {', '.join(rnd.targets)} — {how}")
             request = _request(report, seen)
+            early = None
             for i, (path, test, diags) in enumerate(plan):
+                if early is not None:
+                    rest = ", ".join(p for p, _t, _d in plan[i:])
+                    _log(session, "line", f"  {rest}: not repaired — the "
+                                          f"command already runs without "
+                                          f"the error")
+                    break
                 before = _read(session, path)
                 originals.setdefault(path, before)
                 task = _task_for(session, path, n * 10 + i, test)
                 outcome = session.loop.run_task(
                     task, request=request, seed=_seed(diags, path, report),
-                    baseline=before)
+                    baseline=before, measured=measured)
                 session.outcomes.append(outcome)
                 if _read(session, path) != before:
                     rnd.changed.append(path)
@@ -864,6 +965,17 @@ def run(session: Any, report: DebugReport) -> DebugResult:
                 _log(session, "event", f"DEBUG {outcome.label} {path}",
                      f"{len(outcome.attempts)} attempt(s)"
                      + (f" — {why}" if why else ""))
+                if i == 0 and first_measured and len(plan) > 1 \
+                        and confirmable and path in rnd.changed \
+                        and not session.cancel_token.is_set():
+                    # the measured callee was repaired: if that alone ends
+                    # the error, the files the traceback named are left as
+                    # they are instead of being "repaired" too
+                    probe = capture(session, report.command, timeout)
+                    if probe.clean():
+                        early = probe
+                        _log(session, "block", f"the run after repairing "
+                                               f"{path}", clip(probe.text))
             if not rnd.changed:
                 rnd.verdict = ("nothing was changed — no repair passed its "
                                "checks, and a file whose repair failed is "
@@ -892,9 +1004,11 @@ def run(session: Any, report: DebugReport) -> DebugResult:
                 raise Cancelled("stopped")
             _emit(session, "status", f"running `{report.command.strip()}` "
                                      f"again to confirm", round=n)
-            again = capture(session, report.command, timeout)
-            _log(session, "block", f"the run after round {n}",
-                 clip(again.text))
+            again = early if early is not None else capture(
+                session, report.command, timeout)
+            if early is None:
+                _log(session, "block", f"the run after round {n}",
+                     clip(again.text))
             result.last_output = again.text
             rnd.check = again.said(timeout)
             if again.clean():

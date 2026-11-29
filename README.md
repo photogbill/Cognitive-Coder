@@ -239,6 +239,12 @@ The guarantees a host must keep (the full list is in `docs/PORTS.md`):
   measure it** — the only signal that the prompt-prefix cache broke, a
   failure that is otherwise silent.
 
+**Measured fault location and the shrunk test** (`SessionConfig.
+fault_locate`, `shrink_failure`) run the project's tests — never the model
+— before a Python repair. They are on for the engine's own providers and
+off for any other port until the host asks (`True`), as `resample` is: a
+host with its own `LLMPort` sets them in its `SessionConfig`.
+
 If you have no model of your own to wrap, two providers ship:
 `cognitive_coder.providers.OpenAICompatible(base_url, model=...)` for
 llama.cpp server, Ollama, LM Studio, vLLM and LiteLLM, and
@@ -290,6 +296,10 @@ All of it inside the project root, and all of it yours to delete:
 - **`BUILD_LOG.txt`** — the readable account of every session.
 - **`Recommendation.md`** — the review written after a build that verified
   (`SessionConfig.recommendation_path` moves it).
+- **`.cc_state/cc_faultloc.py`**, **`.cc_state/faultloc/`** and
+  **`.cc_state/shrink/`** — the measuring script, its last result, and the
+  last shrunk test (its scratch copy of the project is removed after each
+  shrink). Written only when `fault_locate` / `shrink_failure` are on.
 
 Your `StoragePort` decides where the transaction log and CodeMap live; the
 `ccoder` CLI uses `JsonFileStorage` in `.cc_state/`. **It never runs git.**
@@ -462,6 +472,8 @@ model.
 | **FIM holes** | a model that fills in the middle repairs only the body the error is in — probed at the model check, never trusted by name |
 | **Sample before repair** | a failed first attempt is sampled again at a new seed before any repair; where the samples disagree is the repair's doubt map |
 | **The values at the failure** | the locals of the frame that failed, printed under every test failure by a stdlib-only runner and shown to the repair |
+| **Measured fault location** | before a repair the tests are run once, each on its own, under a line tracer; the lines only the failing tests reach are shown to the repair and choose the function it works on — and in Debug & Repair they name the callee a traceback never reached |
+| **The shrunk test** | a repair against a long test file is shown the failing test cut down by delta debugging — the statements it needs to fail the same way, and nothing else |
 | **The type checker's gate** | mypy / basedpyright / pyright in the loop: a wrong attribute, a wrong call or an undefined name fails the attempt before a test has to reach it |
 | **Model profiles** | the model card's sampling, edit format, FIM tokens and thinking switch, per family; `ccoder bench --calibrate` measures a model's own |
 | **The size rule** | modules of ~200 lines and functions of ~40, asked of the planner and measured on what came back |

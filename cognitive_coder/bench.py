@@ -411,7 +411,12 @@ def run_task(task: BenchTask, folder: Path, llm: Any, *,
                 events=events or SilentEvents(), approval=AutoApprove())
     settings = {"lang": task.lang, "review_after_build": False,
                 "mutation_check": False, "speed_probe": False,
-                "wall_clock_s": task.timeout_s}
+                "wall_clock_s": task.timeout_s,
+                # measured fault location and the shrunk test (2026-11-29)
+                # are on for every run: the bench's model port is a
+                # recorder or a replay, never "one of the engine's own
+                # providers", so the session's None would leave them off
+                "fault_locate": True, "shrink_failure": True}
     settings.update(config or {})
     fields = set(SessionConfig.__dataclass_fields__)
     session = Session(host, config=SessionConfig(

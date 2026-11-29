@@ -77,6 +77,8 @@ canvases are not recorded; replay is for chat models.
 | change-big-file | change | one function of a 176-line file changes |
 | debug-traceback | debug | a pasted traceback and its command: locate, repair, confirm |
 | debug-big-file | debug | a crash inside one function of a 167-line module: a narrowed repair |
+| debug-wrong-callee | debug | the traceback ends in the caller that noticed; the fault is the callee — measured fault location must send the repair there, and the caller's check must survive |
+| debug-long-test | debug | one failure in a 73-line test file, mostly setup the failure does not need — the repair should be shown the failing test shrunk |
 
 Add your own: a folder with the four files above. Keep tasks small enough
 that a 7–24B model can pass them; a suite that everything fails measures

@@ -1,0 +1,11 @@
+{
+ "kind": "debug",
+ "lang": "python",
+ "timeout_s": 900,
+ "note": "The traceback ends in the CALLER (route.heading_name noticed a bearing out of range); the fault is the CALLEE (geo.bearing_between forgets to add 360). Measures measured fault location (NEXT_PLAN_20261129 §2): the hidden tests pass only if the callee is fixed and the caller's check is kept.",
+ "debug": {
+  "error_text": "Traceback (most recent call last):\n  File \"{PROJECT}/main.py\", line 6, in <module>\n    for line in route(WAYPOINTS):\n                ~~~~~^^^^^^^^^^^\n  File \"{PROJECT}/route.py\", line 21, in route\n    return [leg(a, b) for a, b in zip(points, points[1:])]\n            ~~~^^^^^^\n  File \"{PROJECT}/route.py\", line 17, in leg\n    return f\"{heading_name(bearing_between(a, b))} {distance(a, b):.1f}\"\n              ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\n  File \"{PROJECT}/route.py\", line 11, in heading_name\n    raise ValueError(f\"bearing {bearing} is outside [0, 360)\")\nValueError: bearing -90.0 is outside [0, 360)",
+  "command": "python main.py",
+  "description": "The route printout crashes on the third leg."
+ }
+}

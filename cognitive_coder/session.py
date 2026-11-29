@@ -274,6 +274,26 @@ class SessionConfig:
     #: 0 switches it off.
     resample: int | None = None
     resample_max_lines: int = 150
+    #: MEASURED FAULT LOCATION (faultloc.py, docs/NEXT_PLAN_20261129.md
+    #: §2): before a Python repair the tests are run once, each on its own,
+    #: under a line tracer; the lines only the failing tests reach are
+    #: shown to the repair and choose the definition it works on, and in
+    #: Debug & Repair they can name the file a traceback never reached (the
+    #: callee that returned the wrong value). None: on for one of the
+    #: engine's own providers, off for any other port (a scripted double;
+    #: a host's own port asks for it, as for `resample`); True / False:
+    #: always / never. False is the path as it was before.
+    fault_locate: bool | None = None
+    fault_locate_timeout_s: float = 60.0
+    #: SHRINK THE FAILURE (shrink.py, §3): a repair against a test file
+    #: longer than `shrink_min_lines` is shown the failing test cut down by
+    #: delta debugging, in a scratch copy under `.cc_state/shrink/`, within
+    #: `shrink_budget_s` seconds or `shrink_max_runs` runs. None / True /
+    #: False as for `fault_locate`.
+    shrink_failure: bool | None = None
+    shrink_min_lines: int = 30
+    shrink_budget_s: float = 60.0
+    shrink_max_runs: int = 40
     #: THE INTERVIEW BEFORE THE BUILD (interview.py, 2026-10-27): a host
     #: that has a person to ask sets this and calls `Session.interview`
     #: before `run`, then runs the request the answers were applied to.
@@ -410,7 +430,14 @@ class Session:
                      else "auto"),
                 fim_candidates=self.config.fim_candidates,
                 resample=self._resolve_resample(host),
-                resample_max_lines=self.config.resample_max_lines))
+                resample_max_lines=self.config.resample_max_lines,
+                fault_locate=self._resolve_switch(host,
+                                                  self.config.fault_locate),
+                fault_locate_timeout_s=self.config.fault_locate_timeout_s,
+                shrink=self._resolve_switch(host, self.config.shrink_failure),
+                shrink_min_lines=self.config.shrink_min_lines,
+                shrink_budget_s=self.config.shrink_budget_s,
+                shrink_max_runs=self.config.shrink_max_runs))
         #: The readable log is the Loop's too — it is where the verify
         #: phases happen, and their output is the whole point of the file.
         self.loop.log = self.log
@@ -528,6 +555,16 @@ class Session:
         if self.config.resample is not None:
             return max(0, int(self.config.resample))
         return 1 if _real_provider(host.llm) else 0
+
+    @staticmethod
+    def _resolve_switch(host: Host, value: bool | None) -> bool:
+        """A None-means-auto switch as the loop gets it: the config's value,
+        or on for a real model port and off for the scripted doubles —
+        the speed probe's rule, for the same reason (their ExecPorts and
+        replies are counted)."""
+        if value is not None:
+            return bool(value)
+        return _real_provider(host.llm)
 
     def _resolve_type_gate(self, host: Host) -> tuple[str, ...]:
         """`type_gate` as the loop gets it: the config's tuple, or the

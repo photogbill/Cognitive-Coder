@@ -1,0 +1,11 @@
+{
+ "kind": "debug",
+ "lang": "python",
+ "timeout_s": 900,
+ "note": "A test run with one failure in a 73-line test file whose failing test is mostly setup the failure does not need. Measures shrinking the failure (NEXT_PLAN_20261129 §3): the repair should be shown the failing test cut down, not the whole file.",
+ "debug": {
+  "error_text": ".....F..\n======================================================================\nFAIL: test_low_stock_report (tests.test_inventory.TestReports.test_low_stock_report)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"{PROJECT}/tests/test_inventory.py\", line 65, in test_low_stock_report\n    self.assertEqual(names, [\"jam\", \"tea\"])\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['tea', 'jam'] != ['jam', 'tea']\n\nFirst differing element 0:\n'tea'\n'jam'\n\n- ['tea', 'jam']\n+ ['jam', 'tea']\n\n----------------------------------------------------------------------\nRan 8 tests in 0.002s\n\nFAILED (failures=1)",
+  "command": "python -m unittest tests.test_inventory",
+  "description": "One of the inventory tests fails: the low-stock report comes out in the wrong order."
+ }
+}

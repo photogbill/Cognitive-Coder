@@ -10,6 +10,99 @@ is a major version.
 
 ## [Unreleased]
 
+### Added — measured fault location and the shrunk test (2026-11-29)
+
+Phase A of `docs/NEXT_PLAN_20261129.md` (§2 and §3). Both run the
+project's TESTS, never the model; both are journaled with what they decided
+and what they cost; both say in one sentence why when they step aside.
+Both are behind `SessionConfig` switches — `None` (the default) means on
+for one of the engine's own providers and off for any other port, as for
+`resample`; `False` is the repair path exactly as it was.
+
+**1. Measured fault location** (`faultloc.py`; `SessionConfig.
+fault_locate`, `fault_locate_timeout_s`). Before a Python repair the tests
+are run once, each on its own, by a stdlib-only script written to
+`.cc_state/cc_faultloc.py`, under a line tracer restricted to the
+project's own source files — `coverage` when the project's interpreter
+has it, else `sys.monitoring` (3.12+), else `sys.settrace`; a frame outside
+the project is never followed. Lines are scored with Ochiai and grouped by
+the definition that holds them. Only a line above the BASELINE (the score
+of a line every test runs) is ever named, so a fault of omission is said
+("the fault may be code that is MISSING") rather than pinned on an
+innocent line; no failing test, no passing test, no tests, a test file
+that will not import and other languages are each a stated absence.
+* The repair prompt gains a band, *WHERE ONLY THE FAILING TESTS GO —
+  measured*, beside the marked error lines (it is a tail piece, so the
+  context fitting can drop it like any other).
+* It chooses the edit target: the measured line goes first among the
+  located errors, so the narrowed edit's definition, the FIM hole and the
+  canvas hole are the one the failing tests reach — not the traceback's
+  last frame. Only a DECISIVE measurement steers: the best region must
+  beat the next, or the failing test's own name must pick it out of a tie
+  (`test_low_stock_report` names `low_stock`, not `remove`); a tie is shown
+  and never steers. Only the file holding the best lines is steered, and
+  never on a measurement of code that has changed since (it is retaken,
+  up to `LoopConfig.fault_locate_max`, when the file changes).
+* Debug & Repair measures once per round (`debugrepair.measure_round`) and
+  hands the measurement to the loop. When the best lines are in a file the
+  error never reached but a file it names USES (imports it or names the
+  definition), that file is repaired FIRST; if the operator's command then
+  runs clean, the files the traceback named are left untouched. A failing
+  test in a module the error's files never use cannot redirect a repair.
+* Journal: `faultloc` (tracer, seconds, runs, failing/passing, the top
+  regions, decisive, the tie-break, what it steered). BUILD_LOG.txt: one
+  line per measurement.
+
+**2. The shrunk test** (`shrink.py`; `SessionConfig.shrink_failure`,
+`shrink_min_lines` = 30, `shrink_budget_s` = 60, `shrink_max_runs` = 40).
+A repair against a test file longer than `shrink_min_lines` is shown the
+failing test cut down, in place of the whole file, when that is smaller —
+labelled as shrunk, with the rule that the rest of the file is unchanged on
+disk and must keep passing. Every cut must fail THE SAME WAY, by
+`debugrepair._error_keys` (file and message, never the line), so a cut
+that turns an `AssertionError` into a `NameError` is refused:
+1. the file — the failing test(s), the fixtures and helpers they reach, the
+   constants they name, the imports (then, in one more run, without the
+   imports nothing kept uses); by AST;
+2. the body — what runs after the failing statement never ran and goes in
+   one cut; then `ddmin` over the statements before it when there are many,
+   and one statement at a time at the end;
+3. the module — a static slice (what the shrunk test reaches stays whole,
+   the rest is headers) kept on the result for Triage and the hard-case
+   packet. It is NOT put in the repair prompt: a whole-file repair shown a
+   condensed file would be asked to return code it was never shown.
+All runs happen in a scratch copy under `.cc_state/shrink/work/`, removed
+afterwards; the shrunk test is kept as `.cc_state/shrink/<test>.shrunk.txt`.
+A flaky test (the failing test run again on its own fails differently, or
+passes) is left whole, said so. Out of runs or time is the best so far,
+said so. Journal: `shrink` (lines before and after, runs, seconds, the
+steps, the keys, flaky, cut, whether it was shown).
+
+**3. The bench** gains `debug-wrong-callee` (the traceback ends in the
+caller; the hidden tests pass only if the callee is fixed AND the caller's
+range check survives) and `debug-long-test` (one failure in a 73-line test
+file). `ccoder bench --check` proves both. `run_task` turns both switches
+on, because the bench's model port is a recorder or a replay, never one of
+the engine's own providers. Recordings made before this change will show
+repair prompts diverging on replay: the prompts now carry the new bands.
+
+**Bench, same model, before and after:** not run in this session — Bill
+runs `ccoder bench` with his local model; the two SUMMARY lines go here.
+
+**Hosts.** A host with its own `LLMPort` (ATK) must ask for both, as it
+asks for `resample`: `fault_locate=True`, `shrink_failure=True`.
+
+Tests: `tests/test_faultloc.py`, `tests/test_shrink.py` — real runs under
+each tracer the interpreter has; the planted bug in one branch ranks first;
+the absences; the tracer never following a frame outside the project; a
+tie never steering and a name breaking one; the narrowed edit working on
+the measured definition, and the traceback deciding with the switch off;
+Debug & Repair repairing the measured callee and leaving the caller alone;
+an unrelated failing test never redirecting it; a 60-line test shrinking to
+under ten lines with the same keys; the flaky test left whole; a cut that
+changes the failure refused; the project untouched; the shrunk test in the
+repair prompt, and the whole file with the switch off.
+
 ### Added — working memory, reasoning levels, retry-by-file, the context rule (2026-11-05)
 
 From `docs/NEXT_PLAN_20261105.md` (Bill's `Notes_20260211.txt`, the reviews
