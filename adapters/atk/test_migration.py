@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
+# MIGRATION FINISHED (2026-11-29, ATK core sweep). The migration this file
+# describes is done in ATK: atk/core/ccoder_host.py and atk/ui/ccoder_panel.py
+# are ATK's canonical copies, and the old bridge (ccoder_compat.py, plus
+# coderun/codectx/diagnostics/langs/codeguard) is retired to
+# ATK\_to_delete\sandbox_leftovers_20261129\. Kept as a record and a
+# reference. It checks a call surface ATK no longer
+# has (ccoder_compat is retired), so expect it to fail against today's ATK.
 """Does ATK's OLD call surface still work after the migration? (§7.3)
 
 **Written in ATK's test style, not Cognitive Coder's** (§7.1): a plain script

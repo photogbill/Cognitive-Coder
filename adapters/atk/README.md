@@ -1,3 +1,8 @@
+> **2026-11-29 — reference only.** ATK's own copies (`atk/core/ccoder_host.py`,
+> `atk/ui/ccoder_panel.py`) are canonical and are not refreshed from here. The
+> migration `migrate.py` performs is finished in ATK; `test_migration.py` checks
+> a call surface ATK has since retired. Each file says so in its header.
+
 # The ATK adapter — built, tested without Qt, not yet installed in ATK
 
 This directory holds ATK's PySide6 panel and its six Port implementations.

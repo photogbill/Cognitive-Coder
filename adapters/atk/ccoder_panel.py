@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+# REFERENCE COPY — not refreshed (2026-11-29, ATK core sweep, decision 5).
+# ATK's own copy of this code (atk/ui/ccoder_panel.py) is canonical; it has moved on
+# since this file was written. Read this as a reference for how the
+# adapter was designed — do not copy it over ATK's file.
 """ATK's Cognitive Coder panel. Destination: `atk/ui/ccoder_panel.py`.
 
 **This is the only file in the adapter that imports Qt**, which is what keeps

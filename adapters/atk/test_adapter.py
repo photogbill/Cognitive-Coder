@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+# REFERENCE COPY — not refreshed (2026-11-29, ATK core sweep, decision 5).
+# ATK's own copy of this code (the ports in atk/core/ccoder_host.py) is canonical; it has moved on
+# since this file was written. Read this as a reference for how the
+# adapter was designed — do not copy it over ATK's file.
 """The ATK adapter's Ports, tested without Qt and without ATK.
 
 pytest style, unlike `test_migration.py` beside it: that one is written the

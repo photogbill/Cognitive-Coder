@@ -1,4 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
+# MIGRATION FINISHED (2026-11-29, ATK core sweep). The migration this file
+# describes is done in ATK: atk/core/ccoder_host.py and atk/ui/ccoder_panel.py
+# are ATK's canonical copies, and the old bridge (ccoder_compat.py, plus
+# coderun/codectx/diagnostics/langs/codeguard) is retired to
+# ATK\_to_delete\sandbox_leftovers_20261129\. Kept as a record and a
+# reference. Do NOT run --apply against today's ATK:
+# it would overwrite files that have grown well past what it writes.
 """Migrate ATK's six coding modules onto Cognitive Coder (§7.3).
 
 **Dry run by default.** This edits a real, substantial, working application,

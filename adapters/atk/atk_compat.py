@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+# REFERENCE COPY — not refreshed (2026-11-29, ATK core sweep, decision 5).
+# ATK's own copy of this code (was atk/core/ccoder_compat.py — retired 2026-11-29; ATK now calls cognitive_coder directly) is canonical; it has moved on
+# since this file was written. Read this as a reference for how the
+# adapter was designed — do not copy it over ATK's file.
 """ATK's OLD call surface, on top of Cognitive Coder's new one.
 
 **Why this file exists, and why a plain re-export would not have done.**
