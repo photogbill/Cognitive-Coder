@@ -248,10 +248,20 @@ def _ledger_append(session: Any, ledger: str, item: ChangeItem,
 
 
 def apply(session: Any, items: list[ChangeItem], *, ledger: str = LEDGER,
-          rounds: int = 3, progress: Any = None) -> list[tuple[ChangeItem, Any]]:
+          rounds: int = 3, progress: Any = None,
+          pause_between: bool = False, stop_on_failure: bool = False,
+          recheck: Any = None) -> list[tuple[ChangeItem, Any]]:
     """Checked items, one at a time, through the repair loop. Returns
     (item, DebugResult) pairs. A failed item does not stop the series:
-    its row says so, and the next item is told."""
+    its row says so, and the next item is told.
+
+    For a person working the list (docs/NEXT_PLAN_20261129.md §1d), all
+    off by default so the series runs as it always did:
+    ``pause_between`` applies ONE checked item and returns, so the host
+    can show it and call again with the rest; ``stop_on_failure`` stops at
+    the first item that was not fixed or repaired; ``recheck`` is called
+    as ``recheck(item, result)`` after each item, and a False return stops
+    the series (the next item may no longer be needed)."""
     from .debugrepair import DebugReport
     out = []
     for item in items:
@@ -280,6 +290,17 @@ def apply(session: Any, items: list[ChangeItem], *, ledger: str = LEDGER,
         except Exception:                                    # noqa: BLE001
             pass
         out.append((item, result))
+        if recheck is not None:
+            try:
+                go_on = recheck(item, result)
+            except Exception:                                # noqa: BLE001
+                go_on = True
+            if go_on is False:
+                break
+        if stop_on_failure and result.state not in ("fixed", "repaired"):
+            break
+        if pause_between:
+            break
     return out
 
 

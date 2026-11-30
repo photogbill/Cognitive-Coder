@@ -17,6 +17,20 @@ ccoder bench --url http://127.0.0.1:8080 --label after
 ccoder bench --replay 20261019-201500-before    # no model needed
 ```
 
+Two engine changes are off by default until the bench says they help
+(NEXT_PLAN_20261129 §4, §5): run once without and once with, same model,
+and compare the rows.
+
+```
+ccoder bench --url http://127.0.0.1:8080 --label plain
+ccoder bench --url http://127.0.0.1:8080 --label select --select 5
+ccoder bench --url http://127.0.0.1:8080 --label indep --independent-tests
+```
+
+Every run has measured fault location, the shrunk test, reproducer first
+and the request's stated rules as property tests (by rule, no model call)
+switched on, whatever the port.
+
 ## Where things are
 
 | | |
@@ -78,7 +92,9 @@ canvases are not recorded; replay is for chat models.
 | debug-traceback | debug | a pasted traceback and its command: locate, repair, confirm |
 | debug-big-file | debug | a crash inside one function of a 167-line module: a narrowed repair |
 | debug-wrong-callee | debug | the traceback ends in the caller that noticed; the fault is the callee — measured fault location must send the repair there, and the caller's check must survive |
+| debug-worded-fault | debug | a fault told in words only — no traceback, no command; the reproducer written first must fail, the repair make it pass; passes only if quantities count and single items are unchanged |
 | debug-long-test | debug | one failure in a 73-line test file, mostly setup the failure does not need — the repair should be shown the failing test shrunk |
+| triage-stalled-build | triage | a three-file build left stalled: a wrong module, a test the judge ruled wrong, an open question, an unbuilt file — `diagnose` then `autopilot`; passes only if the module AND the test (not the report) are repaired |
 
 Add your own: a folder with the four files above. Keep tasks small enough
 that a 7–24B model can pass them; a suite that everything fails measures

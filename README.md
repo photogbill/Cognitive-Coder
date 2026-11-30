@@ -243,7 +243,18 @@ The guarantees a host must keep (the full list is in `docs/PORTS.md`):
 fault_locate`, `shrink_failure`) run the project's tests — never the model
 — before a Python repair. They are on for the engine's own providers and
 off for any other port until the host asks (`True`), as `resample` is: a
-host with its own `LLMPort` sets them in its `SessionConfig`.
+host with its own `LLMPort` sets them in its `SessionConfig`. The same for
+`triage_on_failure`, the list made when a build ends not-ok; the rest of
+Triage is a module a host calls (`cognitive_coder.triage`: `diagnose`,
+`discuss`, `options`, `choose`, `answer`, `fix`, `recheck`, `close`). And
+for `acceptance_ledger` (with `acceptance_model`, its one model call) and
+`reproducer_first`; a host that can put one question to the person sets
+`DebugReport.may_ask` and answers a result of state `question` by sending
+the report back with `answer` filled in. And for `property_tests` (with
+`property_model`). Three more are off unless asked, for any port:
+`select_n` (search and select: candidates per one-function repair),
+`independent_tests` and `test_writer` (a roster model that writes the
+tests).
 
 If you have no model of your own to wrap, two providers ship:
 `cognitive_coder.providers.OpenAICompatible(base_url, model=...)` for
@@ -296,6 +307,24 @@ All of it inside the project root, and all of it yours to delete:
 - **`BUILD_LOG.txt`** — the readable account of every session.
 - **`Recommendation.md`** — the review written after a build that verified
   (`SessionConfig.recommendation_path` moves it).
+- **`TRIAGE.md`** and **`.cc_state/triage/list.json`** — the Triage list
+  (the JSON is the record; the Markdown is regenerated from it). Written
+  when a build ends not-ok with `triage_on_failure` on, or when a host asks.
+- **`ACCEPTANCE.md`** and **`.cc_state/acceptance.json`** — what the
+  request asked for, row by row, proven / contradicted / not checked, with
+  the test or rule that says so (the JSON is the record). Written at the
+  end of a build and after Debug & Repair with `acceptance_ledger` on.
+- **`tests/test_properties_<module>.py`** — the request's stated rules as
+  property tests (harness-owned, like the spec vectors; marked by their
+  first line). Written after the skeleton with `property_tests` on.
+- **`.cc_state/select/`** — search and select's scratch copy of the project
+  (removed after each search) and `evidence.json`, the last "every
+  candidate failed the same way" per module, which Triage shows.
+- **`tests/repro/`** and **`tests/acceptance/`** — tests written from
+  words: the reproducer of a fault described in words (it failed before
+  the repair and stays as the regression test), and the check written for
+  a requirement nothing checked. Each starts with a marker line and the
+  words it was written from.
 - **`.cc_state/cc_faultloc.py`**, **`.cc_state/faultloc/`** and
   **`.cc_state/shrink/`** — the measuring script, its last result, and the
   last shrunk test (its scratch copy of the project is removed after each
@@ -474,6 +503,12 @@ model.
 | **The values at the failure** | the locals of the frame that failed, printed under every test failure by a stdlib-only runner and shown to the repair |
 | **Measured fault location** | before a repair the tests are run once, each on its own, under a line tracer; the lines only the failing tests reach are shown to the repair and choose the function it works on — and in Debug & Repair they name the callee a traceback never reached |
 | **The shrunk test** | a repair against a long test file is shown the failing test cut down by delta debugging — the statements it needs to fail the same way, and nothing else |
+| **Triage** | when a build fails or stalls, a list of what is wrong with what is in the folder — questions, commands, repairs, wrong tests, unbuilt files — worked one item at a time: talked over, given options with how each will be checked, repaired, checked, and looked at again; nothing is "fixed" until its check passes and a fresh look no longer finds it |
+| **The acceptance ledger** | at the end of a build, every requirement, decision and example of the request — in its own words — marked proven, contradicted or not checked, with the named test, example or scan behind it; a model's claim that a test checks a requirement counts only if its quote of the assertion is found in that test. "9 of 12 things you asked for are proven; 3 were not checked" — and each one not checked is a Triage item that writes the check |
+| **Property tests** | a rule the request states about what a function returns — a range, never negative, sorted, a round trip — becomes a test over many inputs made from the function's own signature (hypothesis's search when it is installed); a failing one is put to the judge, with the request's sentence, before the code is blamed |
+| **Search and select** | optional: a repair of one function after a failed first attempt asks for several candidates, runs each against the tests in a scratch copy of the project, and keeps the one the most passing candidates AGREE with on shared inputs — then the smallest change; when all fail the same way, that is reported as a sign the test may be wrong |
+| **Independent tests** | optional: a test written after its module is shown the module's interface only, never its code — or written by a second model — and the acceptance ledger says beside every test how it was written |
+| **Reproducer first** | a fault described in words gets a test that fails against the code BEFORE it is repaired; the repair must make it pass, and it stays as the regression test. A test that does not show the fault is not kept, and the person is asked one question |
 | **The type checker's gate** | mypy / basedpyright / pyright in the loop: a wrong attribute, a wrong call or an undefined name fails the attempt before a test has to reach it |
 | **Model profiles** | the model card's sampling, edit format, FIM tokens and thinking switch, per family; `ccoder bench --calibrate` measures a model's own |
 | **The size rule** | modules of ~200 lines and functions of ~40, asked of the planner and measured on what came back |

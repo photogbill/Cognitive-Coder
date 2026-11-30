@@ -52,7 +52,7 @@ def test_the_starter_suite_is_sound(tmp_path):
     assert bench.check_suite(scratch=tmp_path / "check") == []
     tasks, problems = bench.load_suite()
     assert not problems
-    assert {t.kind for t in tasks} == {"build", "change", "debug"}
+    assert {t.kind for t in tasks} == {"build", "change", "debug", "triage"}
 
 
 def test_a_run_is_graded_by_tests_the_model_never_saw(tmp_path):
@@ -176,3 +176,42 @@ def test_calibration_writes_the_profile_from_its_runs(tmp_path, monkeypatch):
     assert found.measured["formats"]["fim"]["fim_filled"] == 1
     assert found.sampling() == profiles.builtin_for("qwen3-coder").sampling()
     assert (tmp_path / "runs" / "CALIBRATION.md").exists()
+
+
+def test_a_triage_task_writes_its_journal_and_works_the_list(tmp_path):
+    """The left-behind build's journal goes in from bench.json (the folder
+    `.cc_journal/` is git-ignored), the list is made, the question answered
+    from `answers`, and the row says how each item ended."""
+    from cognitive_coder.ports import ScriptedLLM
+    tasks, _p = bench.load_suite(only=["triage-stalled-build"])
+    task = tasks[0]
+    assert task.triage["journal"] and task.triage["answers"]
+    # a model that offers nothing usable: every item it is asked about is
+    # refused an option, and the operator's stand-in approach is repaired
+    # with an unchanged file — so nothing is fixed, and the row says so
+    llm = bench.RecordingLLM(ScriptedLLM(["{}"] * 40 + ["no"] * 40,
+                                         supports_tools=False),
+                             tmp_path / "replies.jsonl")
+    (tmp_path / "out").mkdir()
+    row = bench.run_task(task, tmp_path / "out", llm, work=tmp_path / "work")
+    found = row["triage"]["found"]
+    assert sorted(found.values()) == ["code", "request", "test", "unfinished"]
+    status = row["triage"]["status"]
+    q = next(k for k, v in found.items() if v == "request")
+    assert status[q] == "answered"
+    assert row["state"].endswith(f"of {len(found)} found")
+    assert not row["ok"]                       # nothing was repaired
+    journal = tmp_path / "work" / ".cc_journal" / "build-20261129-1200.jsonl"
+    assert journal.exists()
+
+
+def test_a_port_that_keeps_a_list_under_calls_does_not_crash_the_row(
+        tmp_path):
+    """ScriptedLLM keeps its calls as a list; the row counts it."""
+    from cognitive_coder.ports import ScriptedLLM
+    tasks, _p = bench.load_suite(only=["debug-traceback"])
+    llm = ScriptedLLM(["no"] * 20, supports_tools=False)
+    (tmp_path / "out").mkdir()
+    row = bench.run_task(tasks[0], tmp_path / "out", llm,
+                         work=tmp_path / "work")
+    assert row["calls"] == len(llm.calls)

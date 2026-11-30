@@ -294,6 +294,55 @@ class SessionConfig:
     shrink_min_lines: int = 30
     shrink_budget_s: float = 60.0
     shrink_max_runs: int = 40
+    #: TRIAGE (triage.py, §1b): when a build ends not-ok, the deterministic
+    #: stages run (seconds, no model), the list is saved to
+    #: `.cc_state/triage/list.json` and TRIAGE.md, and a `status` event
+    #: with `triage_ready` carries the counts by cause. None / True / False
+    #: as for `fault_locate`.
+    triage_on_failure: bool | None = None
+    #: THE ACCEPTANCE LEDGER (acceptance.py, §7): at the end of every
+    #: build, one row per thing the request asked for — each requirement,
+    #: decision, example and reproducer, word for word — proven,
+    #: contradicted or not checked, with the test or rule that says so;
+    #: written to ACCEPTANCE.md and refreshed after every Debug & Repair.
+    #: None / True / False as for `fault_locate`.
+    acceptance_ledger: bool | None = None
+    #: The ledger's one model call: which test checks which requirement,
+    #: with the assertion quoted (and the quote checked). None: with the
+    #: ledger, for the engine's own providers only.
+    acceptance_model: bool | None = None
+    #: REPRODUCER FIRST (repro.py, §6): a fault reported in words only —
+    #: no error text, nothing printed — gets a failing test written FIRST,
+    #: under tests/repro/, which the repair must make pass and which stays
+    #: as a regression test. None / True / False as for `fault_locate`.
+    reproducer_first: bool | None = None
+    #: PROPERTY TESTS (properties.py, §8): the rules the request states
+    #: about what a function returns — a range, never negative, sorted, a
+    #: round trip — lifted by rule into a test file per module, checked
+    #: over many inputs (hypothesis when installed). They are NOT a
+    #: module's verification: the acceptance ledger runs them, and a
+    #: failing one is put to the judge. None / True / False as above;
+    #: `property_model` adds ONE quote-checked model call for more.
+    property_tests: bool | None = None
+    property_model: bool | None = None
+    #: INDEPENDENT TESTS (§5). A test written AFTER its module is shown
+    #: the module's interface only — signatures and docstrings, never the
+    #: bodies — so it cannot copy the code's mistakes. Off: the module's
+    #: source is shown, as before (the 2026-10-01 rule). Every test file's
+    #: independence is recorded and repeated in the acceptance ledger.
+    independent_tests: bool = False
+    #: A roster model that writes the TESTS (§5), loaded before each test
+    #: file and the model before it loaded back for the next module — one
+    #: model at a time, so each test file costs two swaps. "": the loaded
+    #: model writes everything.
+    test_writer: str = ""
+    #: SEARCH AND SELECT (select.py, §4): a repair of ONE definition, after
+    #: a failed first attempt, asks for `select_n` candidates at spread
+    #: settings, runs each in a scratch copy of the project, keeps those
+    #: that pass, and picks by AGREEMENT — the largest group giving the
+    #: same outputs on shared inputs — then the smallest diff. Off by
+    #: default until its bench row is better (NEXT_PLAN_20261129).
+    select_n: int = 0
     #: THE INTERVIEW BEFORE THE BUILD (interview.py, 2026-10-27): a host
     #: that has a person to ask sets this and calls `Session.interview`
     #: before `run`, then runs the request the answers were applied to.
@@ -437,7 +486,9 @@ class Session:
                 shrink=self._resolve_switch(host, self.config.shrink_failure),
                 shrink_min_lines=self.config.shrink_min_lines,
                 shrink_budget_s=self.config.shrink_budget_s,
-                shrink_max_runs=self.config.shrink_max_runs))
+                shrink_max_runs=self.config.shrink_max_runs,
+                independent_tests=bool(self.config.independent_tests),
+                select_n=max(0, int(self.config.select_n or 0))))
         #: The readable log is the Loop's too — it is where the verify
         #: phases happen, and their output is the whole point of the file.
         self.loop.log = self.log
@@ -483,6 +534,12 @@ class Session:
         self.constraints: Any = None
         #: One MutationReport per checked file (mutation.py).
         self.mutation: list = []
+        #: The acceptance ledger (acceptance.py), once made.
+        self.acceptance: Any = None
+        #: {module: its property-test file} (properties.py)
+        self.property_files: dict = {}
+        #: {test file: how independent of the code it was written} (§5)
+        self.test_independence: dict = {}
         #: Files over the size rule (sizing.Measure), for the report.
         self.size_findings: list = []
         #: The model profile in force (profiles.ModelProfile), from the
@@ -688,6 +745,7 @@ class Session:
             # is an epoch boundary (G.7.2); this is that boundary.
             self.codemap.maybe_bump_epoch(replanned=True)
         self._write_spec_vectors(request)
+        self._write_properties(request)
         self._emit_plan(revised=False)
         return self.plan
 
@@ -782,12 +840,88 @@ class Session:
                         "files": sorted(set(self.loop.spec_tests.values())),
                         "count": len(vectors)})
 
-    def _write_vector_files(self, edits: list) -> list[str]:
+    def _write_properties(self, request: str) -> None:
+        """The rules the request states, as property tests the harness
+        owns (properties.py) — after the skeleton, so the pinned stubs'
+        signatures give the inputs; said in the log either way."""
+        self.property_files = {}
+        if self.plan is None or (self.config.lang or "python") != "python":
+            return
+        if not self._resolve_switch(self.host, self.config.property_tests):
+            return
+        from . import properties
+        paths = [t.path for t in self.plan.tasks]
+        try:
+            props = properties.extract(request, paths)
+        except Exception as exc:                          # noqa: BLE001
+            self.log.line(f"  properties  none — the request could not be "
+                          f"read for them ({exc})")
+            return
+        note = ""
+        on = self.config.property_model
+        if (on if on is not None else _real_provider(self.host.llm)):
+            more, note, _calls = properties.propose(self, request, paths,
+                                                    props)
+            props += more
+        if not props:
+            self.log.line("  properties  none found (no stated range, "
+                          "never-negative, sorted or round-trip rule "
+                          "beside a named function)"
+                          + (f"; {note}" if note else ""))
+            return
+        layout = self.planner.observe_layout()
+        test_dir = layout.get("test_dir") or self.planner.test_dir or "tests"
+        from .types import Edit
+        edits, files, notes, written_props = [], {}, [], {}
+        for module, items in properties.by_module(props).items():
+            try:
+                code = self.host.fs.read(module) \
+                    if self.host.fs.exists(module) else ""
+            except Exception:                             # noqa: BLE001
+                code = ""
+            planned, why = properties.plan(items, code)
+            notes += why
+            if not planned:
+                continue
+            test_path = properties.test_path_for(module, test_dir)
+            files[module] = test_path
+            written_props[module] = planned
+            edits.append(Edit(path=test_path, kind="whole",
+                              new=properties.test_file(module, planned),
+                              note="property tests — the request's stated "
+                                   "rules"))
+        written = self._write_vector_files(
+            edits, summary=f"property tests: {len(edits)} test file"
+                           f"{'s' * (len(edits) != 1)} from the rules the "
+                           f"request states", label="properties")
+        self.property_files = {m: p for m, p in files.items()
+                               if p in written}
+        self.log.rule("PROPERTY TESTS — rules the request states, over many "
+                      "inputs")
+        for module, planned in written_props.items():
+            if files[module] not in written:
+                continue
+            self.log.line(f"  {files[module]}  ({len(planned)} for "
+                          f"{module})")
+            for p, _params, _specs, got in planned:
+                self.log.line(f"    - {p.describe()} — {len(got)} stdlib "
+                              f"cases, or hypothesis when installed"
+                              + (" (proposed by the model, quote checked)"
+                                 if p.source == "model" else ""))
+        for n in notes + ([note] if note else []):
+            self.log.line(f"  note: {n}")
+        self.journal.log("constraints", properties=len(props),
+                         property_files=sorted(self.property_files.values()),
+                         items=[p.describe() for p in props], notes=notes)
+
+    def _write_vector_files(self, edits: list, *, summary: str = "",
+                            label: str = "spec-vectors") -> list[str]:
         """One transaction, one approval. Paths written, or []."""
         if not edits:
             return []
-        summary = (f"spec vectors: {len(edits)} test file"
-                   f"{'s' * (len(edits) != 1)} from the request's examples")
+        summary = summary or (f"spec vectors: {len(edits)} test file"
+                              f"{'s' * (len(edits) != 1)} from the request's "
+                              f"examples")
         try:
             preview = "\n".join(self.patcher.preview([e]) for e in edits)
             approved = bool(self.patcher.approval.approve_diff(summary,
@@ -796,11 +930,11 @@ class Session:
             approved = False
         if not approved:
             return []
-        tx = self.patcher.begin("spec-vectors", atomic=False)
+        tx = self.patcher.begin(label, atomic=False)
         try:
             results = tx.apply(edits, approve=False, summary=summary)
         except Exception:                                 # noqa: BLE001
-            tx.rollback("the spec vectors could not be written")
+            tx.rollback(f"the {label} could not be written")
             return []
         tx.commit(verified=False)
         return [r.path for r in results
@@ -1238,6 +1372,59 @@ class Session:
                            f"model that is loaded",
                            {"task": task.path, "model": name})
 
+    def _role_swap(self, task: Task) -> str:
+        """THE TEST WRITER (§5): before a test file, load the roster model
+        named `test_writer`; before the next file that is not a test, load
+        the model that was there before it. One model at a time, through
+        the host, said in the log. Returns the test writer's name when it
+        writes this file, else ""."""
+        name = (self.config.test_writer or "").strip()
+        if not name:
+            return ""
+        is_test = task.persona == "tester" or _looks_like_test(task.path)
+        loaded = self._loaded_model()
+        if is_test:
+            if loaded == name:
+                return name
+            self._coder_model = getattr(self, "_coder_model", "") or loaded
+            if self._swap_to(name, why=f"{task.path} is a test: the test "
+                                       f"writer writes it, so it does not "
+                                       f"share the coder's blind spot"):
+                return name
+            self.host.emit("warning",
+                           f"{task.path}: the test writer {name} could not "
+                           f"be loaded; the loaded model writes this test, "
+                           f"and it is recorded as not independent",
+                           {"task": task.path, "model": name})
+            return ""
+        back = getattr(self, "_coder_model", "")
+        if back and loaded != back:
+            self._swap_to(back, why=f"{task.path} is not a test: the coder "
+                                    f"writes it")
+        return ""
+
+    def _loaded_model(self) -> str:
+        """The roster name of the loaded model (the roster says which is
+        loaded), else the name the port reports."""
+        from . import triage
+        return triage._loaded(self)
+
+    def _record_independence(self, task: Task, writer: str) -> None:
+        """What the tester of ``task`` was shown, kept for the acceptance
+        ledger and journaled (§5)."""
+        is_test = task.persona == "tester" or _looks_like_test(task.path)
+        if not is_test:
+            return
+        how = self.loop.independence.get(task.path, "")
+        if writer:
+            how = f"independent (second model: {writer})"
+        if not how:
+            return
+        self.test_independence[task.path] = how
+        self.journal.log("independence", test=task.path, how=how,
+                         writer=writer or self._loaded_model())
+        self.log.line(f"  {task.path}: {how}")
+
     def preview(self, request: str, profile: dict | None = None) -> dict:
         """Plan, and stop. What would be built, before anything is built.
 
@@ -1323,6 +1510,7 @@ class Session:
             return None
 
         self._retry_swap(task)
+        writer = self._role_swap(task)
         caps = self._capabilities(boundary=f"task {task.path}")
         if not caps.loaded:
             raise NoModelLoadedError(
@@ -1343,6 +1531,7 @@ class Session:
         finally:
             self.loop.pinned_reasoning = ""
         self.outcomes.append(outcome)
+        self._record_independence(task, writer)
         self._credit_module(covers, outcome)
         self._credit_test_written_first(task, outcome)
         blamed = self.loop.blamed.pop(task.path, None)
@@ -1434,15 +1623,15 @@ class Session:
             self.host.emit(
                 "warning",
                 f"{task.path} still fails inside {target.path}, which has "
-                f"already had its one repair this session; fix "
-                f"{target.path} by hand and build again",
+                f"already had its one repair this session — it is left "
+                f"for Triage, which lists it when the build ends",
                 {"task": task.path, "culprit": target.path})
         elif target is None and blamed[0]:
             self.host.emit(
                 "warning",
                 f"{task.path} fails inside {blamed[0]}, which is not a "
-                f"file this plan owns, so it is left alone; fix "
-                f"{blamed[0]} by hand and build again",
+                f"file this plan owns, so it is left alone — Triage "
+                f"lists it when the build ends",
                 {"task": task.path, "culprit": str(blamed[0])})
 
     def _repair_step(self) -> TaskOutcome:
@@ -2366,6 +2555,9 @@ class Session:
                 debugrepair._finish(self, report, result, {})
             except Exception:                             # noqa: BLE001
                 pass
+        if getattr(result, "diffs", None) or getattr(result, "reproducer",
+                                                     ""):
+            self._acceptance(where="debug & repair", refresh=True)
         self.journal.log("session_end", ok=result.state in ("fixed",
                                                             "repaired"),
                          files=sorted(result.diffs), failed=[],
@@ -2856,15 +3048,23 @@ class Session:
         hashes = (resumable.file_hashes(self.host.fs,
                                         [t.path for t in self.plan.tasks])
                   if self.plan else {})
+        #: "ok" means VERIFIED. A file whose test file exists and ran
+        #: nothing is not, however green its build was — and a session
+        #: that crashed is not, however green the files before the crash
+        #: were. And a session with tests where none ran is not.
+        ended_ok = (bool(final) and all(o.ok for o in final)
+                    and not unverified and not self._failed
+                    and not not_ok_untested)
+        # THE ACCEPTANCE LEDGER (§7): what the request asked for, row by
+        # row, proven / contradicted / not checked — at the end of every
+        # build, whatever the verdict.
+        if (bool(final) and self.plan is not None
+                and not self.cancel_token.is_set()):
+            self._acceptance(where="the build")
         self.journal.log(
             "session_end",
             hashes=hashes,
-            #: "ok" means VERIFIED. A file whose test file exists and ran
-            #: nothing is not, however green its build was — and a session
-            #: that crashed is not, however green the files before the
-            #: crash were. And a session with tests where none ran is not.
-            ok=(bool(final) and all(o.ok for o in final) and not unverified
-                and not self._failed and not not_ok_untested),
+            ok=ended_ok,
             files=[o.path for o in final if o.ok],
             failed=[o.path for o in final if not o.ok],
             unverified=unverified,
@@ -2890,6 +3090,15 @@ class Session:
                 {"enabled": False, "bytes_out": self.gate.bytes_out,
                  "redactions": self.gate.redactions})
         self.host.emit("status", self.journal.summary())
+        # TRIAGE (§1b): a build that ended not-ok leaves a list of what is
+        # wrong, made by the stages that need no model — the dead end
+        # "fix it by hand" becomes items to work through.
+        if not ended_ok and bool(final) and self._resolve_switch(
+                self.host, self.config.triage_on_failure):
+            from . import triage
+            tl = triage.run_automatic(self)
+            if tl is not None:
+                self.log.event("TRIAGE", tl.sentence())
         # The build log's SUMMARY. It closed only Debug & Repair sessions;
         # a build's log just stopped, and a reader could not tell a finished
         # build from one still running.
@@ -2902,6 +3111,31 @@ class Session:
             except Exception:                            # noqa: BLE001
                 pass
         return self.report()
+
+    def _acceptance(self, *, where: str, refresh: bool = False) -> Any:
+        """The acceptance ledger (acceptance.py), when it is on. Never
+        raises: a ledger that cannot be made is a warning, not a crash."""
+        if not self._resolve_switch(self.host, self.config.acceptance_ledger):
+            return None
+        from . import acceptance
+        on = self.config.acceptance_model
+        use_model = (bool(on) if on is not None
+                     else _real_provider(self.host.llm))
+        self._where = f"the acceptance ledger after {where}"
+        try:
+            ledger = (acceptance.refresh(self, use_model=use_model)
+                      if refresh else acceptance.run(self,
+                                                     use_model=use_model))
+        except (Cancelled, BudgetExceeded) as exc:
+            # a stop during the ledger is no ledger, never a lost ending
+            self.journal.log("acceptance", stopped=str(exc))
+            return None
+        except Exception as exc:                          # noqa: BLE001
+            self.host.emit("warning", f"the acceptance ledger could not be "
+                                      f"made: {exc}", {"phase": "acceptance"})
+            return None
+        self.acceptance = ledger
+        return ledger
 
     def _unverified(self, final: list[TaskOutcome]) -> list[str]:
         return [o.path for o in final
@@ -3356,6 +3590,9 @@ class Session:
         loud rather than in a footnote.
         """
         lines: list[str] = []
+        if self.acceptance is not None:
+            lines.append(f"[accepted]  {self.acceptance.headline()} — "
+                         f"ACCEPTANCE.md")
         if self.plan:
             lines.append(f"[plan]      {len(self.plan.tasks)} files")
             for t in self.plan.tasks:

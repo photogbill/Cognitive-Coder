@@ -252,8 +252,10 @@ class Planner:
             caveats.append(
                 f"the model also proposed {', '.join(not_code)}, which no "
                 f"language this engine builds owns — left out of the plan; "
-                f"write {'it' if len(not_code) == 1 else 'them'} by hand if "
-                f"the request needs {'it' if len(not_code) == 1 else 'them'}")
+                f"{'it is' if len(not_code) == 1 else 'they are'} yours to "
+                f"write if the request needs "
+                f"{'it' if len(not_code) == 1 else 'them'} (Triage lists the "
+                f"build's gaps when it ends not-ok)")
             self.host.emit("warning",
                            f"the plan left out {', '.join(not_code)}: this "
                            f"engine only writes source files",

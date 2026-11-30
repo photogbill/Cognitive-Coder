@@ -323,7 +323,15 @@ def _outcome(result):
 
 
 def _last_line(text):
+    """The exception line (the last that names an error), else the last
+    line: hypothesis and subTest print more AFTER the error."""
     lines = [l for l in (text or "").strip().splitlines() if l.strip()]
+    for l in reversed(lines):
+        head = l.split(":", 1)[0].strip()
+        if head and not l.startswith(" ") and head.replace(".", "").replace(
+                "_", "").isalnum() and head.endswith(("Error", "Exception",
+                                                      "Failure", "Exit")):
+            return l[:300]
     return lines[-1][:200] if lines else ""
 
 
@@ -553,6 +561,10 @@ class Measured:
     decisive: bool = False
     #: How a tie at the top was broken ("" when there was none).
     tie_break: str = ""
+    #: Every test the run reached, as (file, id, outcome, message) —
+    #: outcome pass | fail | error | skip. The acceptance ledger reads a
+    #: requirement's own test from here instead of running it again.
+    outcomes: tuple[tuple[str, str, str, str], ...] = ()
 
     def top_for(self, path: str) -> Region | None:
         """The best region in ``path``, or None."""
@@ -694,9 +706,12 @@ def from_result(data: Mapping[str, Any], read: Callable[[str], str], *,
     loads = tuple(f"{e.get('file')}: {e.get('error')}"
                   for e in data.get("load_errors") or ()
                   if isinstance(e, Mapping))
+    outcomes = tuple((str(t.get("file", "")), str(t.get("id", "")),
+                      str(t.get("outcome", "")), str(t.get("message", "")))
+                     for t in tests if isinstance(t, Mapping))
     common = {"tracer": tracer, "seconds": seconds, "runs": 1,
               "notes": notes, "load_errors": loads, "files": tuple(files),
-              "cut": bool(data.get("cut"))}
+              "cut": bool(data.get("cut")), "outcomes": outcomes}
     scores, nf, npass = score_lines(tests)
     failing = tuple(str(t.get("id", "")) for t in tests
                     if t.get("outcome") in ("fail", "error"))

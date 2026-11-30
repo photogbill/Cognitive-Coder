@@ -19,10 +19,21 @@ before and after a change: "3 tasks better, 1 worse, here is which".
 A TASK is a folder under `bench/tasks/`:
 
     task.md        the request, exactly as an operator would type it
-    bench.json     {"kind": "build" | "change" | "debug", "lang": "python",
-                    "timeout_s": 900, "debug": {"error_text", "command",
-                    "description"}, "note": "..."}
-    start/         files the project starts with (change and debug tasks)
+    bench.json     {"kind": "build" | "change" | "debug" | "triage",
+                    "lang": "python", "timeout_s": 900,
+                    "debug": {"error_text", "command", "description"},
+                    "triage": {"journal": [rows], "answers": {...}},
+                    "note": "..."}
+    start/         files the project starts with (change, debug and
+                   triage tasks)
+
+A TRIAGE task (docs/NEXT_PLAN_20261129.md §1) is a folder a build left
+behind: `start/` holds the files and `triage.journal` the build's journal
+rows (`.cc_journal/` is git-ignored, so the rows live in bench.json and
+are written into the project before the run; `{REQUEST}` in a row is the
+task's request). The run is `triage.diagnose` and then
+`triage.autopilot` — what a person would do in the Triage tab, with
+`triage.answers` (a piece of a question → the answer) for the questions.
     hidden/        tests copied in AFTER the run and never shown to the model
     reference/     a solution — only for `check_suite`, which proves the
                    hidden tests pass on it, and fail on start/ alone
@@ -61,7 +72,7 @@ from .types import Completion, ModelCapabilities, ToolCall
 REPO = Path(__file__).resolve().parent.parent
 SUITE_DIR = REPO / "bench" / "tasks"
 RUNS_DIR = REPO / "bench" / "runs"
-KINDS = ("build", "change", "debug")
+KINDS = ("build", "change", "debug", "triage")
 HIDDEN_DIR = "bench_hidden_tests"
 REPLIES = "replies.jsonl"
 DEFAULT_TIMEOUT_S = 1800.0
@@ -81,6 +92,7 @@ class BenchTask:
     timeout_s: float = DEFAULT_TIMEOUT_S
     debug: dict = field(default_factory=dict)
     note: str = ""
+    triage: dict = field(default_factory=dict)
 
     @property
     def start(self) -> Path:
@@ -137,7 +149,8 @@ def load_suite(suite: Path | str = SUITE_DIR, only: Sequence[str] = ()
             lang=str(meta.get("lang", "python")),
             timeout_s=float(meta.get("timeout_s", DEFAULT_TIMEOUT_S)),
             debug=dict(meta.get("debug", {}) or {}),
-            note=str(meta.get("note", ""))))
+            note=str(meta.get("note", "")),
+            triage=dict(meta.get("triage", {}) or {})))
     for name in only:
         if name not in {t.name for t in tasks} and not any(
                 p.startswith(f"{name}:") for p in problems):
@@ -416,7 +429,15 @@ def run_task(task: BenchTask, folder: Path, llm: Any, *,
                 # are on for every run: the bench's model port is a
                 # recorder or a replay, never "one of the engine's own
                 # providers", so the session's None would leave them off
-                "fault_locate": True, "shrink_failure": True}
+                "fault_locate": True, "shrink_failure": True,
+                # Phase C/D (same day) for the same reason: reproducer
+                # first (what debug-worded-fault measures) and the stated
+                # rules as property tests, by rule only (no model call, so
+                # a replay stays a replay). The ledger changes no grade and
+                # is left off; search and select and independent tests are
+                # what `--select N` and `--independent-tests` compare
+                "reproducer_first": True, "property_tests": True,
+                "property_model": False}
     settings.update(config or {})
     fields = set(SessionConfig.__dataclass_fields__)
     session = Session(host, config=SessionConfig(
@@ -438,6 +459,8 @@ def run_task(task: BenchTask, folder: Path, llm: Any, *,
                 files=tuple(d.get("files", ()) or ())))
             row["state"] = getattr(result, "state", "")
             row["verdict"] = str(getattr(result, "verdict", ""))[:300]
+        elif task.kind == "triage":
+            row.update(_run_triage(task, session, host.fs))
         else:
             session.run(task.request)
     except Exception as exc:                             # noqa: BLE001
@@ -454,7 +477,14 @@ def run_task(task: BenchTask, folder: Path, llm: Any, *,
                       for o in final if o.stopped_because][:4]
     row.update(_journal_counts(session))
     for attr in ("calls", "tokens_in", "tokens_out"):
-        row[attr] = int(getattr(llm, attr, 0) or 0)
+        # a count, when the port keeps one; a port that keeps something
+        # else under the name (a scripted double's list of calls) is
+        # counted by its length rather than crashing the row
+        value = getattr(llm, attr, 0) or 0
+        try:
+            row[attr] = int(value)
+        except (TypeError, ValueError):
+            row[attr] = len(value) if hasattr(value, "__len__") else 0
     if isinstance(llm, ReplayLLM):
         row["replay"] = {"diverged_at": llm.diverged_at,
                          "exhausted": llm.exhausted}
@@ -470,6 +500,37 @@ def run_task(task: BenchTask, folder: Path, llm: Any, *,
         shutil.copytree(project, Path(folder) / "project",
                         dirs_exist_ok=True)
     return row
+
+
+def _run_triage(task: BenchTask, session: Any, fs: Any) -> dict:
+    """The left-behind build's journal written in, then the list made and
+    worked with nobody there. The row says what was found and how each
+    item ended."""
+    from . import triage
+    from .journal import Journal
+    spec = task.triage
+    rows = list(spec.get("journal") or ())
+    sid = str(spec.get("session") or "bench-left-behind")
+    j = Journal(fs, sid)
+    for raw in rows:
+        r = dict(raw)
+        event = str(r.pop("event", ""))
+        if not event:
+            continue
+        if r.get("request") == "{REQUEST}":
+            r["request"] = task.request
+        j.log(event, **r)
+    tl = triage.diagnose(session)
+    triage.save(fs, tl)
+    found = {i.id: i.cause for i in tl.items}
+    results = triage.autopilot(session, tl,
+                               answers=dict(spec.get("answers") or {}))
+    fixed = sum(1 for i in tl.items if i.status == "fixed")
+    return {"state": f"{fixed} fixed of {len(found)} found",
+            "verdict": tl.sentence()[:300],
+            "triage": {"found": found,
+                       "status": {i.id: i.status for i in tl.items},
+                       "results": [r.state for r in results]}}
 
 
 def _journal_counts(session: Any) -> dict:
@@ -826,7 +887,7 @@ def check_suite(suite: Path | str = SUITE_DIR, scratch: Path | str = "",
             out.append(f"{task.name}: the hidden tests do not pass on the "
                        f"reference ({g.passed}/{g.total}"
                        f"{'; ' + g.problem if g.problem else ''})")
-        if task.kind in ("change", "debug"):
+        if task.kind in ("change", "debug", "triage"):
             bare = base / task.name / "start"
             bare.mkdir(parents=True)
             _copy_into(task.start, bare)

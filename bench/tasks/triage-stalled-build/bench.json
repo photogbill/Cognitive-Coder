@@ -1,0 +1,76 @@
+{
+ "kind": "triage",
+ "lang": "python",
+ "timeout_s": 1800,
+ "note": "A three-file build left stalled in its folder: one wrong module (median's even case), one wrong test (the judge ruled test_summary wrong), one question the request leaves open (MAX_ITEMS is 10 or 12), one file never written. Measures Triage (NEXT_PLAN_20261129 §1): the hidden tests pass only if the module is repaired, the TEST (not the report) is repaired, and the project's own tests pass.",
+ "triage": {
+  "session": "build-20261129-1200",
+  "journal": [
+   {
+    "event": "session_start",
+    "request": "{REQUEST}",
+    "model": "(the model that built it)",
+    "session": "build-20261129-1200",
+    "profile": {},
+    "config": {
+     "lang": "python"
+    }
+   },
+   {
+    "event": "plan",
+    "files": [
+     "calc.py",
+     "report.py",
+     "export.py",
+     "tests/test_calc.py",
+     "tests/test_report.py"
+    ]
+   },
+   {
+    "event": "verify",
+    "task": "calc.py",
+    "verify": {
+     "ok": false
+    },
+    "stopped_because": "the model produced identical code twice"
+   },
+   {
+    "event": "verify",
+    "task": "report.py",
+    "verify": {
+     "ok": true,
+     "verified": true
+    }
+   },
+   {
+    "event": "adjudicate",
+    "task": "tests/test_report.py",
+    "module": "report.py",
+    "verdict": "test",
+    "checked": true,
+    "quote": "`summary(xs)` in report.py prints the mean with one decimal"
+   },
+   {
+    "event": "verify",
+    "task": "tests/test_report.py",
+    "verify": {
+     "ok": false
+    }
+   },
+   {
+    "event": "session_end",
+    "ok": false,
+    "files": [
+     "report.py"
+    ],
+    "failed": [
+     "calc.py",
+     "tests/test_report.py"
+    ]
+   }
+  ],
+  "answers": {
+   "MAX_ITEMS": "12"
+  }
+ }
+}

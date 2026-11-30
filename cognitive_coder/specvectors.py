@@ -63,7 +63,10 @@ _SIGNATURE = re.compile(r"`(?P<name>[A-Za-z_]\w*)\((?P<params>[^`()]*)\)[^`]*`")
 _CONSTANT = re.compile(
     r"`(?P<name>[A-Z][A-Z0-9_]{2,})\s*(?::\s*(?P<type>[^=`]+?))?\s*=\s*"
     r"(?P<value>[^`]+)`")
-_PATH = re.compile(r"(?<![\w/.\\-])((?:[\w.-]+[/\\])+[\w.-]+\.py)(?![\w])")
+#: A file path — with folders or without: a root-level `calc.py` is a file
+#: of the project too (the first version required a folder, so every
+#: example for a top-level module was silently never lifted).
+_PATH = re.compile(r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w-][\w.-]*\.py)(?![\w])")
 
 
 @dataclass(frozen=True)
@@ -242,14 +245,13 @@ def test_file(module_path: str, vectors: Sequence[Vector]) -> str:
         f'    """The request\'s own examples for `{module_path}`."""',
     ]
     for i, v in enumerate(vectors, 1):
-        safe = re.sub(r"\W+", "_", v.name).strip("_") or "vector"
         # `repr` picks the quoting: the request's sentence and the call
         # both contain quotes of their own
         said = repr("the request says: " + " ".join(v.quote.split()))
         call = repr(v.call)
         lines += [
             "",
-            f"    def test_{i:02d}_{safe}(self):",
+            f"    def {test_name(i, v)}(self):",
             f"        {repr(_short(v.quote))}",
             f"        got = _m.{v.call}",
             f"        want = {v.expected}",
@@ -259,6 +261,13 @@ def test_file(module_path: str, vectors: Sequence[Vector]) -> str:
         ]
     lines += ["", "", 'if __name__ == "__main__":', "    unittest.main()", ""]
     return "\n".join(lines)
+
+
+def test_name(i: int, v: Vector) -> str:
+    """The name of the `i`-th (from 1) vector's test in its module's file
+    — the acceptance ledger cites it as `SpecVectors.<name>`."""
+    safe = re.sub(r"\W+", "_", v.name).strip("_") or "vector"
+    return f"test_{i:02d}_{safe}"
 
 
 def _short(text: str, n: int = 110) -> str:

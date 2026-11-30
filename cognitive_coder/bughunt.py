@@ -104,6 +104,10 @@ def _lint(session: Any, path: str, code: str, lang: str,
     if "ruff" not in hunt.tools_ran:
         hunt.tools_ran.append("ruff")
     for d in found:
+        # a line the parser could not read is not a finding: ruff's own
+        # "All checks passed!" came back as a bug on every clean file
+        if d.code == "unparsed" or (not d.line and not d.code):
+            continue
         sev = "error" if d.severity == "error" else "warning"
         if d.code and d.code.startswith(_STYLE_PREFIX) and sev != "error":
             sev = "note"

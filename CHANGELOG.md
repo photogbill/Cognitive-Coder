@@ -10,6 +10,266 @@ is a major version.
 
 ## [Unreleased]
 
+### Added — search and select, independent tests, property tests (2026-11-29)
+
+Phase D of `docs/NEXT_PLAN_20261129.md` (§4, §5, §8): raise the success
+rate per item.
+
+**`properties.py` — the request's stated rules, over many inputs (§8).**
+By rule, word for word: a result *in [a, b)* / *within (a, b]* / *between
+a and b*, *never negative* / *non-negative* / *>= 0*, *always sorted* /
+*returns a sorted*, and a round trip written as code
+(`` `decode(encode(x)) == x` ``) — read only AFTER the function's
+signature in the sentence, and never from a range that describes an
+argument ("for x in [0, 10)"). Optionally ONE structured model call
+proposes more of the four kinds; each must quote the request, and the
+quote is checked. Inputs come from the signature (the pinned stub's, else
+the one the request writes): boundary and seeded random values for `int`,
+`float`, `str`, `bool`, `list[…]`, `tuple[…, ...]`; a parameter with no
+such type means no inputs, said. The test file uses hypothesis's
+strategies when hypothesis is installed where the tests run (it shrinks
+the failure) and the stdlib cases otherwise — weaker, and the file says
+so. Written after the skeleton as `tests/test_properties_<module>.py`,
+harness-owned like the spec vectors. NOT part of a module's verification:
+the acceptance ledger runs them (a new row kind, `rule`), and a failing
+one is put to the judge with its quote before the code is blamed.
+`SessionConfig.property_tests`, `property_model` (None: the engine's own
+providers).
+
+**§5 — tests that do not share the code's blind spot.** (verify)
+confirmed: a test written AFTER its module was shown the module's whole
+source (the 2026-10-01 rule). `SessionConfig.independent_tests` shows the
+tester the module's interface only — signatures, docstrings, `self.x`
+lines, every body replaced — with a rule to test the request, not the
+code. `test_writer` names a roster model that writes every test file: it
+is loaded before a test and the coder loaded back before the next module
+(one model at a time; two swaps per test file, said). Every test file's
+independence — *independent (second model)*, *(request only)*, *(written
+first, from the request and the pinned interface)*, *(written by rule
+from the request)* for vectors and properties, or *not independent* — is
+an `independence` journal event and is repeated beside every test the
+acceptance ledger cites. Both off by default, until the bench says.
+
+**`searchselect.py` — search and select (§4).** On a repair of ONE
+function under the 40-line cap, after a failed first attempt (the
+narrowed-edit path): `select_n` candidates of the same prompt at spread
+temperatures and seeds — together on a server with parallel slots, three
+one at a time otherwise. Each is spliced into a scratch copy of the
+project (`.cc_state/select/work/`, removed after) and verified there
+exactly as the loop would, spec vectors first; what fails is dropped. The
+survivors run on SHARED INPUTS — the request's own examples for that
+function, the literal arguments the tests call it with, values from its
+signature; never a model's — and the largest group giving identical
+outputs wins, then the smallest diff. The chosen file is written and
+verified through the loop's own transaction, as any attempt is. When
+nothing passes, nothing is written: "3 of 3 candidates fail the same way
+— … — which hints that the test or the request may be the problem" is
+journaled, shown to the ordinary attempt that follows, saved for Triage
+(`.cc_state/select/evidence.json`, added to the item's evidence), and —
+when the shared failure is a model's test — put to the judge. Every
+candidate is a `generate` event; one `select` event holds them all and
+why the chosen one was chosen. `SessionConfig.select_n` (0: off — the
+ladder alone, unchanged). The plan named the module `select.py`; that
+would shadow the standard library's `select` for anything run from inside
+the package folder.
+
+**Bench.** `ccoder bench --select N` and `--independent-tests` run the
+suite with either on, to compare against a run without.
+
+**Faults fixed along the way.**
+* The bench never switched reproducer first on (its model port is a
+  recorder or a replay, never "one of the engine's own providers"), so
+  Phase C's `debug-worded-fault` measured the old path. Every bench run
+  now has `reproducer_first` and rule-only `property_tests` on.
+* faultloc's per-test message was the LAST line of the failure: with
+  hypothesis (and unittest's subTest) that is a line of the shrunk
+  example after the error — the evidence read "fails: )". It is now the
+  exception line when there is one.
+
+Tests: `tests/test_phase_d.py` (14) — the four rules word for word and an
+argument's range left alone; inputs from the signature, an untyped
+parameter said; the property file run with hypothesis blocked, finding a
+real fault; a model's proposals with and without their quotes; the
+ledger's rule row, judged; a build writing the file; the interface view;
+the tester's prompt with and without the switch; the test writer swapped
+in and back; agreement picking a right candidate from two right, two
+wrong-but-passing and one failing; all-fail evidence with nothing
+written; the pure pieces; and through the loop, a repair that searches and
+one with the switch off. No live bench was run.
+
+### Added — the acceptance ledger, and reproducer first (2026-11-29)
+
+Phase C of `docs/NEXT_PLAN_20261129.md` (§7, §6): what makes "fixed" mean
+something the operator can see.
+
+**`acceptance.py` — did you get what you asked for?** At the end of every
+build (and after every Debug & Repair that changed something, so after
+every Triage repair), one row per thing the request asked for, in its own
+words: each hard requirement (`constraints.py`), each interview decision,
+each example the request states (`specvectors.py`), each reproducer and
+each check written from words. Every row is **proven**, **contradicted**
+or **not checked**, with its evidence. An example is proven by ITS test,
+not by its file being green: the cited tests run once, each on its own
+(faultloc's runner, which now hands back every test's outcome). "No
+network" / "offline" and "standard library only" are scans of every source
+file's imports — contradicted with the file and line. Anything else is
+mapped by ONE structured model call that must quote the test's assertion;
+the quote is checked against that test's own source — no quote, no
+credit; a mapping found once is kept while its quote still checks. The
+mutation check's result for the test's file is shown beside it (a test
+that let deliberate bugs through is weak evidence). Not checked is never
+counted as passed. Written to `ACCEPTANCE.md` and
+`.cc_state/acceptance.json`, an `acceptance` journal event (every row,
+the runs, the model calls, the seconds), a status event, BUILD_LOG.txt,
+and the first line of the report: *"9 of 12 things you asked for are
+proven; 1 is contradicted by the code; 2 were not checked"*.
+`SessionConfig.acceptance_ledger` and `acceptance_model` (None: on for
+the engine's own providers, off for other ports until the host asks).
+
+**Triage.** A new cause, `unchecked` — *a check to write*: each "not
+checked" row is an item, and a row a scan contradicts is a code item.
+Fixing an unchecked item writes the check (`tests/acceptance/`): it passes
+→ the row is proven and the item fixed; it fails → the code does not do
+what was asked, the item is closed as `checked` and the failing check is
+the repair item the recheck lists in its place. `autopilot` writes them
+too. The stage makes the ledger itself when a folder has none and the
+build's request is known.
+
+**`repro.py` — reproducer first (§6).** A fault reported in words only —
+no error text, nothing the command printed — first gets ONE model call
+for a unittest that asserts what the person expected, run against the code
+as it is. It fails → the fault is demonstrated: the reproducer becomes the
+command the repair is confirmed by (run before and after each round), and
+it stays under `tests/repro/` as the regression test, the person's words
+in its header. It passes → it does not show the fault and is removed; a
+host that can ask (`DebugReport.may_ask`) gets state `question` with the
+one question, and sends the report back with `answer`. A test that is
+itself broken (a NameError in the test, an import it cannot make, nothing
+asserted, the guard refusing it) is never kept. A fault about how
+something looks is said to be untestable instead of getting a meaningless
+test. Without a demonstrated reproducer the repair goes ahead on today's
+path and says it has no test behind it. Guided mode still asks before a
+file the engine guessed is repaired, and the confirmed run reuses the same
+reproducer. `SessionConfig.reproducer_first` (None as above). Every
+attempt is a `reproducer` journal event.
+
+**Public API (additive).** `DebugReport.may_ask`, `answer`, `located_by`;
+`DebugResult.question`, `reproducer`, `reproducer_note`; state
+`question`; journal events `reproducer`, `acceptance`; the Triage cause
+`unchecked` and state `checked`.
+
+**Faults fixed along the way (outside the plan).**
+* `specvectors` lifted no example for a top-level module: its path rule
+  needed a folder, so `` `add(a, b)` in calc.py: `(2, 3)` -> `5` `` was
+  silently never a test. A bare `calc.py` is a path now.
+
+Bench: the task `debug-worded-fault` (a description only; the hidden tests
+pass only if quantities count and single items are unchanged); `--check`
+proves it. Tests: `tests/test_acceptance.py` (19) — rows word for word;
+an example proven by its own test while its file fails; the import scans;
+the model off; a mapping with and without its quote; the headline; the
+page, the rows and the event; a build with the switch on and off; Triage's
+check passing and failing; a reproducer failing then fixed and kept; one
+passing and asking its question; no way to ask; a fault about looks; a
+broken reproducer; the switch off; Guided still asking. No live bench was
+run.
+
+### Added — Triage: the layer after a build fails or stalls (2026-11-29)
+
+Phase B of `docs/NEXT_PLAN_20261129.md` (§1). Bill: *"make a list for the
+user to review. Then, it can via a chat interface work through fixing each,
+one by one. Much like I would with you."*
+
+**`triage.py`.** `diagnose(session, deep=False)` runs the stages the engine
+already had and merges them into ONE list: postmortem (the harness's own
+patterns), every test file run on its own (each failure an item; its output
+read by `nonerror` first; each failing file measured by `faultloc`),
+speclint on the request (the interview too when `deep`), bughunt's tools
+(its model pass when `deep`), the audit's deterministic stages (its model
+pass when `deep`), and the last build's journal (files never written). One
+fault reported by several stages is one item (same file, lines within two,
+a shared name or the same message), `found_by` all of them. Each item has a
+CAUSE — request, command, environment, code, test, unfinished, harness —
+and the cause decides what fixing it is: a question answered and pinned for
+every later repair (never a repair), a command (a missing package installed
+when the host can; any other command is the operator's to run — the engine
+never runs one they did not type), a repair of the module, a repair of the
+TEST (the judge ruled it wrong), Continue, or a report that the time lost
+was the engine's. Questions and commands rank first; a code item waits on
+the open questions.
+
+Working one item: `discuss` (a conversation; nothing written), `options`
+(three personas — engineer, domain expert, mad scientist — each with how
+it will be checked; an approach with no check is refused; two naming the
+same files and definitions are merged and the operator is told; the note
+says how many models they came from), `choose` (an option, or the
+operator's own approach, which must say how we will know it worked), `fix`
+(through `Session.debug`; FIXED only when the item's check passes — its
+named test, or the confirming run — AND `recheck` no longer finds it; a
+repair that cannot be proven says so), `recheck` (resolved · changed ·
+new, after every fix; an item dissolved by another's fix is marked so),
+`close` (skipped · parked · retry · escalated · not a fault — pinned, never
+reopened). Per-item round cap 3; the one-repair-per-file limit of an
+unattended build does not apply. `autopilot` works the list with nobody
+there (the bench; a host's "do it all"). Saved as
+`.cc_state/triage/list.json` and `TRIAGE.md` (regenerated; never edited by
+hand); every change a `triage` journal event.
+
+**When it runs.** `SessionConfig.triage_on_failure` (None: on for the
+engine's own providers, off for other ports until the host asks): a build
+that ends not-ok runs the deterministic stages, saves the list and emits a
+`status` event with `phase: "triage"` and `triage_ready` (the open counts
+by cause). On demand on any folder, built here or by hand.
+
+**Elsewhere.** `improve.apply` gains `pause_between`, `stop_on_failure` and
+a `recheck` hook (all off: unchanged). `resumable.BuildState.triage_open`:
+a build left with an open list says so ("4 things in Triage to work
+through"). Every operator-facing "fix … by hand" sentence now says the
+file is left for Triage (session.py, loop.py, planner.py); a test holds
+every such string to it. Bench: kind `triage`, and the task
+`triage-stalled-build` (its journal rows live in bench.json, because
+`.cc_journal/` is git-ignored).
+
+**Faults fixed along the way (outside the plan).**
+* `scope.files("")` — "the project" for Bug Hunt, Red Team and Improve —
+  listed with the glob `**/*`, which matches no file at the project's top
+  level: every root-level `main.py`, `calc.py` was skipped. Now `*`
+  (mutation.py had already learned this).
+* bughunt turned a line the parser could not read into a bug: ruff's own
+  "All checks passed!" was listed as an error on every clean file.
+
+* The whole-suite test command (`unittest discover -s <root>`) found no
+  test in a `tests/` folder without an `__init__.py` on Python 3.11+
+  (namespace-package discovery was removed): the baseline and the "failing
+  elsewhere" pass ran zero tests there, and a project whose only test
+  failed was reported as passing. `runner.run_tests` now names every test
+  file itself when one sits in such a folder, and says so in the caveats; a
+  package layout still uses discover. `tests/test_whole_suite_discovery.py`
+  (4).
+* `bench.run_task` crashed when the model port kept something other than a
+  count under `calls` (the scripted double keeps a list); the row now
+  counts its length.
+
+**Try another model.** `triage.fix(…, model=)` loads a roster model for
+that one item (through `Session._swap_to`, one model at a time), repairs,
+and swaps back; a model that is not on the roster or fails to load repairs
+nothing and says why, and a host with no roster says so. `options(…,
+model=)` asks the other model for its own options and adds them beside the
+first ones; the note then says they came from N models and are independent
+opinions. Both journal `other_model`. ATK's Triage card offers the roster's
+models by name.
+
+Tests: `tests/test_triage.py` (21) — the stalled build's causes; one fault
+from three stages; a question never reaching a repair; the pinned answer in
+the next repair; a passing check still found → not fixed; one fix
+dissolving another; options refused and merged; the operator's own
+approach needing a check; discussion writing nothing; not-a-fault pinned;
+harness and unfinished never repaired; resume with an open list; the
+automatic run on a failing build (and none with the switch off);
+`improve.apply`'s pause, stop and recheck; the "by hand" grep.
+`tests/test_bench.py` (+2): a triage task's journal and list; a list under `calls`. The suite
+check proves the new task. No live bench was run.
+
 ### Added — measured fault location and the shrunk test (2026-11-29)
 
 Phase A of `docs/NEXT_PLAN_20261129.md` (§2 and §3). Both run the

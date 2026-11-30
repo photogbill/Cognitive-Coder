@@ -1,0 +1,9 @@
+{
+ "kind": "debug",
+ "lang": "python",
+ "timeout_s": 900,
+ "note": "A fault told in words only: no traceback, no command, nothing printed wrong that names a line. Measures reproducer-first (NEXT_PLAN_20261129 §6): the repair should write a failing tests/repro/ test from the words, make it pass, and keep it; the hidden tests pass only if quantities are counted and the single-item total is unchanged.",
+ "debug": {
+  "description": "The basket total is wrong when I buy more than one of something: two coffees at 3.00 came to 3.00, not 6.00."
+ }
+}

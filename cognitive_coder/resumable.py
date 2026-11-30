@@ -88,6 +88,10 @@ class BuildState:
     hashes: dict[str, str] | None = None
     project: str = ""            # the folder, when found by `scan`
     reason: str = ""             # why it was set aside, when it was
+    #: Open items in the project's Triage list made from THIS build
+    #: (triage.py, docs/NEXT_PLAN_20261129.md §1d) — a way a build can be
+    #: left: stopped, with a list of what is wrong waiting to be worked.
+    triage_open: int = 0
 
     # -- derived ---------------------------------------------------------
     @property
@@ -146,6 +150,11 @@ class BuildState:
                 bits.append(f"{failed} failed")
             tail = (f"Continue picks up the {left} left."
                     if self.continuable and left else "")
+            if self.triage_open:
+                tail = (tail + " " if tail else "") + (
+                    f"{self.triage_open} thing"
+                    f"{'s' if self.triage_open != 1 else ''} in Triage "
+                    f"to work through.")
             return (f"Stopped — {how}. " if self.interrupted
                     else f"{how[:1].upper()}{how[1:]}. ") \
                 + "; ".join(bits) + "." + (f" {tail}" if tail else "")
@@ -158,6 +167,8 @@ class BuildState:
             parts.append(f"last: {self.last_file}")
         if self.runs > 1:
             parts.append(f"run {self.runs}")
+        if self.triage_open:
+            parts.append(f"triage: {self.triage_open} open")
         if self.model:
             parts.append(self.model)
         parts.append(self.session_id)
@@ -272,7 +283,25 @@ def state_of(fs: Any, session_id: str,
         ended=ended,
         last_file=last_file,
         hashes=hashes,
-        reason=reason)
+        reason=reason,
+        triage_open=_triage_open(fs, session_id))
+
+
+def _triage_open(fs: Any, session_id: str) -> int:
+    """Open items in the project's Triage list when it was made from this
+    build; 0 when there is none. Read as plain JSON — resumable must not
+    import the engine's heavier modules."""
+    import json
+    try:
+        data = json.loads(fs.read(".cc_state/triage/list.json"))
+    except Exception:                                    # noqa: BLE001
+        return 0
+    if not isinstance(data, dict) or data.get("source") != session_id:
+        return 0
+    closed = {"fixed", "skipped", "parked", "retry", "escalated",
+              "not-a-fault", "answered", "reported", "resolved"}
+    return sum(1 for i in data.get("items") or ()
+               if isinstance(i, dict) and i.get("status") not in closed)
 
 
 def states(fs: Any, directory: str = JOURNAL_DIR) -> list[BuildState]:

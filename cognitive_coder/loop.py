@@ -297,6 +297,15 @@ class LoopConfig:
     #: file. Off (the default, like `fault_locate`): the whole test file.
     shrink: bool = False
     shrink_min_lines: int = 30
+    #: INDEPENDENT TESTS (NEXT_PLAN_20261129 §5): a test written after its
+    #: module is shown the module's INTERFACE only — signatures, docstrings,
+    #: `raise NotImplementedError` for every body — so it is written from
+    #: the request and cannot copy the code's mistakes. Off: the module's
+    #: source, as before.
+    independent_tests: bool = False
+    #: SEARCH AND SELECT (select.py, §4): candidates per one-definition
+    #: repair after a failed first attempt; 0 is off (the ladder alone).
+    select_n: int = 0
     shrink_budget_s: float = shrink_mod.DEFAULT_BUDGET_S
     shrink_max_runs: int = shrink_mod.DEFAULT_MAX_RUNS
 
@@ -411,6 +420,12 @@ class Loop:
     #: {module path: its spec-vector test file} (`specvectors.py`), set by
     #: the session; the runner runs it before the module's own tests.
     spec_tests: dict = field(default_factory=dict)
+    #: {test file: how independent of the code it was written (§5)} — what
+    #: the tester was shown, recorded where the prompt is built
+    independence: dict = field(default_factory=dict)
+    #: {module: what the last search-and-select's candidates showed when
+    #: none passed} — handed to the attempt that follows (§4)
+    _select_note: dict = field(default_factory=dict)
     #: {module path: did its spec vectors pass at the last verification}
     #: — what the judge is told when a model's test disagrees with it.
     vectors_ok: dict = field(default_factory=dict)
@@ -1877,13 +1892,40 @@ class Loop:
                         "inputs whose result follows plainly from the "
                         "request, and say in a comment how you got it.")
                 stub = strip_stub_sentinel(module_source).strip()
+                self.independence[task.path] = (
+                    "independent (written first, from the request and the "
+                    "pinned interface)")
                 tail_extra.append(
                     f"[THE MODULE UNDER TEST — {self._covers}, interface "
                     f"only]\n{stub}\n\n{rule}")
                 tail_pieces.append(
                     (f"THE MODULE UNDER TEST — {self._covers}, interface "
                      f"only", f"{stub}\n\n{rule}"))
+            elif (module_source.strip() and not _is_our_stub(module_source)
+                  and self.config.independent_tests
+                  and _interface_view(module_source)):
+                # INDEPENDENT (§5): the interface, never the bodies — the
+                # test is written from the request, as a test written
+                # first is, so it cannot share the code's blind spot
+                rule = ("You are shown this module's interface only — its "
+                        "names, signatures and docstrings, not how it "
+                        "computes anything — on purpose: test what the "
+                        "request asks for, independently of how the module "
+                        "was written. Where you assert an exact number, "
+                        "choose inputs whose result follows plainly from "
+                        "the request, and say in a comment how you got it.")
+                view = _interface_view(module_source)
+                tail_extra.append(
+                    f"[THE MODULE UNDER TEST — {self._covers}, interface "
+                    f"only]\n{view}\n\n{rule}")
+                tail_pieces.append(
+                    (f"THE MODULE UNDER TEST — {self._covers}, interface "
+                     f"only", f"{view}\n\n{rule}"))
+                self.independence[task.path] = "independent (request only)"
             elif module_source.strip() and not _is_our_stub(module_source):
+                self.independence[task.path] = (
+                    "not independent — it was written with the module's "
+                    "code in view")
                 rule = ("Test the behaviour the request asks for and what "
                         "this module's docstrings promise; include the edge "
                         "case the request implies. Where a test needs an "
@@ -2451,6 +2493,28 @@ class Loop:
                        f"return only {asked}",
                        details=[f"why: {why}", f"view: {shown}"])
 
+        # -- SEARCH AND SELECT (searchselect.py, §4): one definition, after
+        # a failed first attempt — several candidates, chosen by running
+        # them; any reason it cannot serve falls through to one reply
+        if (repair and attempt >= 2 and int(self.config.select_n or 0) > 0
+                and lang == "python" and len(targets) == 1
+                and not condensed):
+            from . import searchselect
+            why_not = searchselect.searchable(code, targets[0])
+            if why_not:
+                self._decision("select", task, attempt,
+                               f"no search and select — {why_not}")
+            else:
+                got = self._search_select(task, code, targets, messages,
+                                          attempt, request, sampling, lang)
+                if got is not None:
+                    return got
+                note = self._select_note.get(task.path, "")
+                if note:
+                    messages = build(code, False, [
+                        *context, f"[SEARCH AND SELECT — what the "
+                                  f"candidates showed]\n{note}"])
+
         text, completion, continued, messages = self._complete_text(
             messages, caps, task, sampling, attempt, persona, lang)
         if completion.finish_reason == "cancelled":
@@ -2507,6 +2571,94 @@ class Loop:
         self._journal_call(task, attempt, completion, messages,
                            "narrowed reply, not placed")
         return None
+
+    def _search_select(self, task: Task, code: str, targets: Sequence[str],
+                       messages: Sequence[Message], attempt: int,
+                       request: str, sampling: Sampling, lang: str
+                       ) -> tuple[str, Completion, bool, list[Message]] | None:
+        """§4: candidates for ONE definition, filtered by the tests in a
+        scratch copy, chosen by agreement on shared inputs, then the
+        smallest diff. The chosen file is returned for the attempt to
+        write and verify as usual; None when nothing was chosen — the
+        evidence, when there is any, is kept for the attempt that follows
+        and for Triage."""
+        from . import searchselect
+        n = max(2, int(self.config.select_n or 0))
+        base = float(getattr(sampling, "temperature", None)
+                     or self.config.temperature or 0.2)
+
+        def place(text: str) -> str | None:
+            a = symedit.apply(code, text, targets=list(targets))
+            if not a.ok and detect_commentary(text, lang):
+                a = symedit.apply(code, strip_commentary(text, lang),
+                                  targets=list(targets))
+            return a.code if a.ok else None
+
+        name = symedit.shown_name(targets[0])
+        self._emit("status",
+                   f"{task.path}: attempt {attempt} — search and select: "
+                   f"up to {n} candidates for `{name}`, chosen by running "
+                   f"them",
+                   {"task": task.path, "attempt": attempt,
+                    "select": {"n": n, "target": targets[0]}})
+        try:
+            sel = searchselect.search(
+                loop=self, task=task, code=code, target=targets[0],
+                messages=messages, n=n, base_temperature=base, apply=place,
+                request=request, attempt=attempt)
+        except Cancelled:
+            raise
+        except Exception as exc:                         # noqa: BLE001
+            self._decision("select", task, attempt,
+                           f"search and select failed ({exc}); one reply "
+                           f"instead")
+            return None
+        judged = ""
+        if sel.chosen is None and sel.evidence and sel.candidates:
+            best = min((c for c in sel.candidates if c.code and not c.ok),
+                       key=lambda c: (c.errors, c.diff), default=None)
+            test = (task.test_path or "").replace("\\", "/")
+            if (best is not None and test and best.error_file
+                    and best.error_file.endswith(test)
+                    and test != self.spec_tests.get(task.path, "")):
+                # the shared failure is a MODEL'S test: put it to the judge
+                verdict, asked = self._adjudicate(
+                    Task(id=f"{task.id}-test", path=test,
+                         purpose="the test the candidates fail"),
+                    task.path, best.diagnostics, request, attempt)
+                if verdict is not None and asked:
+                    judged = f" The judge: {verdict.describe()}"
+            sentence = sel.evidence + judged
+            self._select_note[task.path] = sentence
+            searchselect.save_evidence(self.host.fs, task.path, sentence)
+        self._decision(
+            "select", task, attempt, sel.sentence() + judged,
+            details=[f"#{c.k} t={c.temperature:g} seed={c.seed}: "
+                     + (f"skipped — {c.skipped}" if c.skipped else
+                        f"{'PASSED' if c.ok else 'failed'} ({c.summary[:90]})"
+                        f", {c.diff} line(s) changed"
+                        + (f", outputs {searchselect._digest(c.outputs)}"
+                           if c.outputs is not None else ""))
+                     for c in sel.candidates])
+        if self.journal is not None:
+            try:
+                self.journal.log(
+                    "select", task=task.path, attempt=attempt,
+                    target=targets[0], n=n,
+                    candidates=[c.as_dict() for c in sel.candidates],
+                    chosen=sel.chosen.k if sel.chosen is not None else 0,
+                    why=sel.why, evidence=sel.evidence + judged,
+                    inputs=sel.inputs, input_sources=sel.input_sources,
+                    seconds=sel.seconds, runs=sel.runs,
+                    model_calls=sel.model_calls, skipped=sel.skipped)
+            except Exception:                            # noqa: BLE001
+                pass
+        if sel.chosen is None:
+            return None
+        self._via_narrow[task.path] = attempt
+        self._select_note.pop(task.path, None)
+        return (sel.chosen.code, sel.chosen.completion, False,
+                list(messages))
 
     def _journal_call(self, task: Task, attempt: int, completion: Completion,
                       sent: Sequence[Message], what: str, *,
@@ -3482,8 +3634,8 @@ class Loop:
                 f"errors). A whole-file repair cannot be done at this "
                 f"size without showing the model part of the file, and a "
                 f"model shown part of a file returns part of a file. Load "
-                f"the model with a larger context, split the file, or fix "
-                f"the reported error by hand")
+                f"the model with a larger context, split the file, or work "
+                f"the reported error in Triage")
             if self.journal is not None:
                 self.journal.log("budget", what="context", task=task.path,
                                  attempt=attempt, fitted=False,
@@ -4177,15 +4329,15 @@ class Loop:
         if history and sig.code == history[-1].code:
             return ("the model produced identical code twice — more attempts "
                     "cannot help. The task is probably too large or too "
-                    "vague to fix by retrying; narrow it, or fix the last "
-                    "error by hand")
+                    "vague to fix by retrying; narrow it, or work the last "
+                    "error in Triage")
 
         if history and _cosmetic(history[-1], sig):
             return (f"the model changed under "
                     f"{COSMETIC_THRESHOLD:.0%} of the file between attempts "
                     f"and the errors did not move — it is tinkering, not "
                     f"fixing. The error is probably somewhere it is not "
-                    f"looking; fix it by hand or narrow the task")
+                    f"looking; narrow the task, or work it in Triage")
 
         if sig.pair in seen:
             # EARLIER attempts only. The current one is named once, at the
@@ -4429,7 +4581,7 @@ class Loop:
                       is not None else "The judge was not asked")
             stopped = (f"every test still failing is one the model named "
                        f"as wrong — {words}. {judged}. Check those "
-                       f"assertions against the request by hand: fix the "
+                       f"assertions against the request in Triage: fix the "
                        f"test if the model is right, or the module if not")
         self._emit("warning", f"{task.path}: {stopped}",
                    {"task": task.path, "attempt": n,
@@ -4621,6 +4773,17 @@ def _text_hash(text: str) -> str:
 def _comment_for(lang_id: str) -> str:
     lang = langs.get(lang_id)
     return lang.comment if lang else "#"
+
+
+def _interface_view(source: str) -> str:
+    """A module's interface — signatures, docstrings, `self.x = …` lines,
+    bodies replaced — or "" when it cannot be made (interfaces.sanitise)."""
+    try:
+        from . import interfaces as _if
+        view, _dropped = _if.sanitise(source)
+    except Exception:                                    # noqa: BLE001
+        return ""
+    return strip_stub_sentinel(view).strip()
 
 
 def _stem(path: str) -> str:
@@ -5077,8 +5240,8 @@ def _unchanged_sentence(path: str, blamer: str, *, by_caller: bool) -> str:
             f"(identical after normalising), so {whose} cannot have gone "
             f"away. It was told to return the file unchanged only if the "
             f"{who} is wrong in every failure it names: either it is, or "
-            f"the fix is one the model cannot see. Read the error and fix "
-            f"whichever is wrong by hand")
+            f"the fix is one the model cannot see. Triage lists it, to "
+            f"decide which is wrong")
 
 
 def _disagreement_sentence(test_path: str, covers: str,

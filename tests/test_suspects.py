@@ -203,7 +203,7 @@ def test_without_the_judge_the_build_stops_naming_each_one(tmp_path):
     why = fix.stopped_because
     assert "every test still failing is one the model named as wrong" in why
     assert "test_north" in why and WHY in why
-    assert "by hand" in why
+    assert "in Triage" in why
     assert len(host.llm.prompts) == 4
     # the fix that WAS right stayed
     assert "math.hypot" in (tmp_path / "src" / "nav.py").read_text()

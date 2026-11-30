@@ -1120,6 +1120,12 @@ def bench_cmd(args: argparse.Namespace) -> int:
         label = args.label
     config = {"attempts": args.attempts, "narrow": args.narrow,
               "diagnose_first": args.diagnose_first}
+    # Phase D: the two changes the bench decides (NEXT_PLAN_20261129 §4,
+    # §5) — off unless asked, so a run with and a run without compare
+    if getattr(args, "select", 0):
+        config["select_n"] = int(args.select)
+    if getattr(args, "independent_tests", False):
+        config["independent_tests"] = True
     print(f"Suite {suite} → {out}")
     if getattr(args, "calibrate", False):
         # CALIBRATION (profiles.py): the suite once per edit format, the
@@ -1171,6 +1177,13 @@ def _add_bench_parser(sub, common) -> Handler:
     b.add_argument("--narrow", choices=("auto", "always", "off"),
                    default="auto")
     b.add_argument("--diagnose-first", action="store_true")
+    b.add_argument("--select", type=_at_least(0), default=0, metavar="N",
+                   help="search and select: N candidates per one-function "
+                        "repair after a failed first attempt (default off)")
+    b.add_argument("--independent-tests", dest="independent_tests",
+                   action="store_true",
+                   help="a test written after its module sees only the "
+                        "module's interface, never its code")
     b.add_argument("--calibrate", action="store_true",
                    help="run the suite once per edit format (whole, "
                         "symbols, fim) and write the model's profile with "

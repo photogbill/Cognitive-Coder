@@ -681,6 +681,22 @@ def run_tests(lang_id: str, *, fs: Any, ex: Any, stem: str = "main",
                                "environment)")
         argv = langs.render(cmd, **subs)
         run_argv = langs.render(lang.test_run_cmd, **subs)
+        if lang_id == "python" and not scoped and cmd is lang.test_cmd:
+            # `unittest discover -s <root>` enters a folder only when it has
+            # an `__init__.py` (namespace-package discovery went in Python
+            # 3.11), so a `tests/` folder without one ran ZERO tests and a
+            # failing project came back ok with a caveat (found 2026-11-29).
+            # Those files are named on the command line instead — unittest
+            # imports a path as a module, and the root is on PYTHONPATH.
+            named, hidden = _unittest_files(fs)
+            if hidden:
+                argv = [subs["run"], "-m", "unittest", "-v", *named]
+                where = sorted({h.rsplit("/", 1)[0] for h in hidden})
+                caveats.append(
+                    f"the tests in {', '.join(where)} are in a folder "
+                    f"without an __init__.py, which `unittest discover` does "
+                    f"not enter on Python 3.11+; every test file is run by "
+                    f"name instead")
         if lang_id == "python" and values:
             script = testrun.ensure_script(fs)
             if script:
@@ -776,6 +792,37 @@ def run_tests(lang_id: str, *, fs: Any, ex: Any, stem: str = "main",
                              caveats=tuple(caveats))
     return RunResult(ok=phase.ok, lang=lang_id, phases=(phase,),
                      diagnostics=diags, caveats=tuple(caveats))
+
+
+_UNITTEST_SKIP = (".cc_", ".git", "__pycache__", ".venv", "venv", "env",
+                  "node_modules", "site-packages", ".mypy_cache",
+                  ".pytest_cache", "build", "dist", ".tox", ".idea")
+
+
+def _unittest_files(fs: Any) -> tuple[list[str], list[str]]:
+    """(every `test_*.py` of the project, the ones `discover` from the root
+    cannot reach — a folder on the way without an `__init__.py`)."""
+    try:
+        every = sorted(str(p).replace("\\", "/") for p in fs.list("*"))
+    except Exception:                                    # noqa: BLE001
+        return [], []
+    known = set(every)
+    named: list[str] = []
+    hidden: list[str] = []
+    for rel in every:
+        parts = rel.split("/")
+        if not (parts[-1].startswith("test_") and parts[-1].endswith(".py")):
+            continue
+        if any(p.startswith(_UNITTEST_SKIP) for p in parts[:-1]):
+            continue
+        # a module name unittest can import: identifiers all the way down
+        if not all(p.isidentifier() for p in parts[:-1] + [parts[-1][:-3]]):
+            continue
+        named.append(rel)
+        folders = ["/".join(parts[:i]) for i in range(1, len(parts))]
+        if any(f"{f}/__init__.py" not in known for f in folders):
+            hidden.append(rel)
+    return named, hidden
 
 
 #: pytest commands for Python, used when `python_test_runner` says so.

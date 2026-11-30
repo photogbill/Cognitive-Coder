@@ -50,9 +50,22 @@ and does, deterministic first, model second, operator last:
    file's diff, and `history.jsonl`, one line per session, which the host
    shows as the debug history.
 
-WHAT IT NEVER DOES: run anything the operator did not type (the command is
-theirs and runs in the project folder, under the host's ExecPort, whose
-contract kills the whole tree on timeout); write outside the project; or
+REPRODUCER FIRST (repro.py, NEXT_PLAN_20261129 §6). A fault told in words
+only — no error text, and nothing the command printed — first gets a test
+that asserts what the person expected and FAILS against the code as it is,
+under `tests/repro/`. It then stands in for the command: run before and
+after each round, so "fixed" means that test now passes; it stays as the
+regression test. A test that passes anyway does not show the fault: it is
+removed, and the host may put ONE question to the person (`may_ask`;
+state "question"; the answer comes back as `answer`), once. Otherwise —
+and for a fault about how something looks — the repair goes ahead on
+today's path, saying plainly that it has no test behind it. Behind
+`SessionConfig.reproducer_first`.
+
+WHAT IT NEVER DOES: run anything the operator did not type, other than the
+tests it wrote itself (the command is theirs and runs in the project
+folder, under the host's ExecPort, whose contract kills the whole tree on
+timeout); write outside the project; or
 touch a file it was not pointed at by the error, the operator or — named
 and shown — the locate step.
 """
@@ -107,6 +120,15 @@ class DebugReport:
     run_timeout: float = 60.0
     #: Stop after locating and return the proposal (the host asks first).
     confirm_targets: bool = False
+    #: REPRODUCER FIRST (repro.py, §6). The host can put ONE question to
+    #: the person when the test written from their words does not show
+    #: the fault; then the result is state "question", and the report
+    #: comes back with `answer` filled in.
+    may_ask: bool = False
+    answer: str = ""
+    #: How `files` were chosen when the engine chose them (the reproducer
+    #: step locates before round 1); "" when the operator named them.
+    located_by: str = ""
 
     def empty(self) -> bool:
         return not (self.error_text.strip() or self.command.strip()
@@ -129,7 +151,8 @@ class DebugRound:
 @dataclass
 class DebugResult:
     #: fixed | repaired | still-failing | nothing-to-repair | located |
-    #: not-located | no-change | command-failed | stopped | error
+    #: not-located | no-change | command-failed | stopped | error |
+    #: question (the reproducer step asks the person one thing)
     state: str
     verdict: str
     rounds: list = field(default_factory=list)
@@ -139,6 +162,12 @@ class DebugResult:
     report_path: str = ""
     diffs: dict = field(default_factory=dict)      # {path: unified diff}
     last_output: str = ""
+    #: state "question": the one question for the person (§6)
+    question: str = ""
+    #: the reproducer the repair was held to (tests/repro/…), kept
+    reproducer: str = ""
+    #: what the reproducer step said, whatever it found
+    reproducer_note: str = ""
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -710,11 +739,13 @@ def _targets(session: Any, report: DebugReport, n: int, found: dict,
         real = [p for p in named if fs.exists(p)]
         gone = [p for p in named if p not in real]
         if real:
-            how = "named by the operator" + (
+            how = (report.located_by or "named by the operator") + (
                 f" (not in the project: {', '.join(gone)})" if gone else "")
             diags = [d for ds in found.values() for d in ds]
+            # files the ENGINE chose (the reproducer step) are still a guess:
+            # Guided mode asks before repairing them
             return [(p, "", [d for d in diags if d.file == p] or diags)
-                    for p in real], how, ""
+                    for p in real], how, report.located_by
         _log(session, "line", f"  named files not in the project: "
                               f"{', '.join(gone)} — locating instead")
     if found:
@@ -896,6 +927,28 @@ def run(session: Any, report: DebugReport) -> DebugResult:
             _finish(session, report, result, originals)
             return result
 
+        # -- REPRODUCER FIRST (repro.py, §6) --------------------------------
+        # A fault told in words, with nothing printed: a test that fails
+        # against the code as it is, written BEFORE any repair. It becomes
+        # the command the repair is confirmed by, and stays.
+        if (not seen.strip() and report.description.strip()
+                and not confirmable and _reproducer_on(session)):
+            report, asked = _reproducer_first(session, report, result)
+            if asked:
+                _finish(session, report, result, originals)
+                return result
+            if result.reproducer:
+                base = capture(session, report.command, timeout)
+                _log(session, "block", "the reproducer, before any repair",
+                     clip(base.text))
+                if base.kind == "error":
+                    confirmable, unconfirmed = True, ""
+                    seen = base.text
+            if result.reproducer_note and not result.reproducer:
+                unconfirmed = (unconfirmed + "; " if unconfirmed else "") + \
+                    ("this repair has no test behind it — "
+                     + result.reproducer_note)
+
         rounds = max(1, int(report.rounds or 1))
         for n in range(1, rounds + 1):
             if hasattr(session, "_check_budget"):
@@ -1012,7 +1065,11 @@ def run(session: Any, report: DebugReport) -> DebugResult:
             result.last_output = again.text
             rnd.check = again.said(timeout)
             if again.clean():
-                rnd.verdict = "fixed — the command now runs without the error"
+                rnd.verdict = (f"fixed — the reproducer {result.reproducer} "
+                               f"now passes, and stays as the regression "
+                               f"test for this fault" if result.reproducer
+                               else "fixed — the command now runs without "
+                                    "the error")
                 result.rounds.append(rnd)
                 result.state, result.verdict = "fixed", rnd.verdict
                 break
@@ -1044,6 +1101,66 @@ def run(session: Any, report: DebugReport) -> DebugResult:
     return result
 
 
+def _reproducer_on(session: Any) -> bool:
+    cfg = getattr(session, "config", None)
+    value = getattr(cfg, "reproducer_first", None)
+    resolve = getattr(session, "_resolve_switch", None)
+    if callable(resolve):
+        return bool(resolve(session.host, value))
+    return bool(value)
+
+
+#: The one question, when the test from the person's words does not fail.
+QUESTION = ("I could not make the fault happen in a test. What did you do "
+            "just before it happened, and what did you see?")
+
+
+def _reproducer_first(session: Any, report: DebugReport,
+                      result: DebugResult) -> tuple[DebugReport, bool]:
+    """(the report to repair from, asked). Writes the reproducer, and —
+    when it fails now — makes it the report's command and its target the
+    report's file. Otherwise records why on ``result`` (and, once, asks)."""
+    from . import repro
+    _log(session, "rule", "REPRODUCER FIRST — a test from your words")
+    targets = [p.replace("\\", "/") for p in report.files
+               if session.host.fs.exists(p.replace("\\", "/"))]
+    how = ""
+    if not targets and not repro.purely_visual(report.description):
+        targets, why = model_locate(session, report, "")
+        how = "the model, from the file list" + (f": {why}" if why else "")
+    timeout = float(getattr(session.config, "test_timeout", 0) or 120.0)
+    w = repro.existing(session, report.description, timeout=timeout)
+    if w is None:
+        w = repro.write(session, report.description, targets,
+                        answer=report.answer, timeout=timeout)
+    _log(session, "line", f"  {w.sentence}")
+    if targets and how:
+        report = dataclasses.replace(report, files=tuple(targets),
+                                     located_by=how)
+    result.reproducer_note = w.sentence
+    if w.demonstrated:
+        result.reproducer = w.path
+        _emit(session, "status", f"reproducer: {w.sentence}",
+              reproducer=w.path)
+        words = (f"{report.description.strip()}\n\nA reproducer was written "
+                 f"from these words and fails against the code as it is: "
+                 f"{w.path}. Repair the code so it passes. Do not change "
+                 f"the reproducer.")
+        return dataclasses.replace(report, command=w.command,
+                                   description=words,
+                                   files=tuple(dict.fromkeys(
+                                       t for t in [w.target, *targets]
+                                       if t))), False
+    _emit(session, "status", f"reproducer: {w.sentence}", state=w.state)
+    if w.state == "passes" and report.may_ask and not report.answer.strip():
+        result.state = "question"
+        result.question = QUESTION
+        result.verdict = (f"{w.sentence}. One question before repairing: "
+                          f"{QUESTION}")
+        return report, True
+    return report, False
+
+
 def _finish(session: Any, report: DebugReport, result: DebugResult,
             originals: dict) -> None:
     """Diffs from the files as they were, then the record — on EVERY way
@@ -1061,7 +1178,10 @@ def _finish(session: Any, report: DebugReport, result: DebugResult,
     _write_record(session, report, result)
     _journal(session, state=result.state, verdict=result.verdict,
              rounds=len(result.rounds), changed=sorted(result.diffs),
-             targets=result.targets, report=result.report_path)
+             targets=result.targets, report=result.report_path,
+             reproducer=result.reproducer,
+             reproducer_note=result.reproducer_note,
+             question=result.question)
     _log(session, "rule", "DEBUG & REPAIR — RESULT")
     _log(session, "line", f"  {result.verdict}")
     for p in sorted(result.diffs):

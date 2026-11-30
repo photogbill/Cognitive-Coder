@@ -30,7 +30,12 @@ def files(fs: Any, scope: str | list[str] | tuple = "") -> list[str]:
     wanted = [scope] if isinstance(scope, str) else list(scope or [""])
     out: list[str] = []
     try:
-        everything = [_norm(p) for p in fs.list("**/*")]
+        # "*", not "**/*": the ports match the glob against the relative
+        # path, and "**/*" needs a "/" — every file at the project's top
+        # level (a main.py, a calc.py) was left out of "the project" for
+        # Bug Hunt, Red Team and Improve (found 2026-11-29; mutation.py
+        # had learned the same lesson)
+        everything = [_norm(p) for p in fs.list("*")]
     except Exception:                                     # noqa: BLE001
         everything = []
     sources = [p for p in everything

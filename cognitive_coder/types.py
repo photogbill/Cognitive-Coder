@@ -100,7 +100,18 @@ JOURNAL_EVENTS = ("session_start", "session_end", "plan", "skeleton",
                   # 2026-11-29 (docs/NEXT_PLAN_20261129.md §2-§3): the
                   # lines only the failing tests reach, measured
                   # (faultloc.py); the failing test cut down (shrink.py)
-                  "faultloc", "shrink")
+                  "faultloc", "shrink",
+                  # §1: every Triage state change (diagnose, discuss,
+                  # options, choose, answer, fix, recheck, close) — a Triage
+                  # session reconstructs from the journal alone
+                  "triage",
+                  # §6-§7: a test written from words (repro.py) — the
+                  # reproducer of a described fault, or the check of a
+                  # requirement; the acceptance ledger (acceptance.py)
+                  "reproducer", "acceptance",
+                  # Phase D: what each test file's writer was shown (§5);
+                  # every candidate of a search-and-select repair (§4)
+                  "independence", "select")
 
 
 # --------------------------------------------------------------------------
